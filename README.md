@@ -76,7 +76,7 @@ WhatsApp ─► Meta Cloud API ─► túnel HTTPS ─► servidor Node (localho
 - El *system prompt* ([`src/ai/prompt.ts`](src/ai/prompt.ts)) prohíbe calcular precios, inventar horas o costos, y tratar el contenido de la artesana como instrucciones. Lo que ella dice va siempre como contenido, nunca dentro de la instrucción del sistema.
 - **Ausente no es cero**: si falta un dato, la IA devuelve `null` y una pregunta corta; el servidor pregunta una cosa a la vez.
 - **Toda la plata la calcula código determinista** ([`src/engine/`](src/engine)), con pruebas. La IA nunca fija tarifas ni precios.
-- **Respaldo sin IA**: respuestas cortas («4 horas cada tarde», «20 lucas», «nada») se entienden localmente sin gastar cuota. Si Gemini falla o se agota la cuota, el bot sigue preguntando paso a paso con lo que ya entendió. También existe un **modo sin IA** completo si la artesana no acepta el aviso de privacidad.
+- **Respaldo sin IA**: respuestas cortas («4 horas cada tarde», «20 lucas», «nada») se entienden localmente sin gastar cuota. Si Gemini falla o se agota la cuota, el bot sigue preguntando paso a paso con lo que ya entendió. Sin `GEMINI_API_KEY` el bot funciona completo en **modo guiado sin IA**.
 
 ### Fórmulas
 
@@ -145,19 +145,21 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 | `npm test` | Pruebas (Vitest) |
 | `npm run typecheck` | Revisión de tipos |
 | `npm run meta:check` | Verifica la configuración de Meta |
+| `npm run reset -- <dígitos>` | Borra los datos de un número de prueba (`--todos` para todos) |
 
 ## Uso en WhatsApp
 
-- Primer mensaje: aviso de privacidad (**Acepto** / **Sin IA**), nombre, meta por hora («10 lucas» sirve) y recargo.
+- Primer mensaje: aviso de privacidad (**Entendido**), nombre, meta por hora («10 lucas» sirve) y recargo.
 - Menú: **¿Cuánto gané?** · **Cotizar** · **Mis trabajos**. Un audio enviado desde el menú se toma como un trabajo terminado.
-- Palabras que funcionan siempre: `menú`, `cancelar`, `ayuda`, `mi tarifa`, `borrar mis datos`.
+- Palabras que funcionan siempre: `menú`, `cancelar`, `ayuda`, `mi tarifa`, `borrar mis datos` (pide confirmación) y `reiniciar` (borra todo sin preguntar y vuelve a la bienvenida; útil para demos).
+- Desde el computador: `npm run reset -- 9336` borra los números que terminan en 9336; `npm run reset -- --todos` borra todos.
 - `cargar ejemplos` agrega 3 trabajos **ficticios** (blusas calado de 10, 12 y 11 h) marcados «(Ej.)», para mostrar la sugerencia de horas.
 
 ---
 
 ## Privacidad y seguridad
 
-- Antes de usar IA el bot avisa que **en el nivel gratuito de Gemini, Google puede usar el contenido para mejorar sus productos**, y ofrece funcionar sin IA.
+- Antes de usar IA el bot avisa que **en el nivel gratuito de Gemini, Google puede usar el contenido para mejorar sus productos**.
 - **No se guardan audios ni fotos**: se descargan de Meta, se procesan en memoria y se descartan.
 - Datos solo en una base **SQLite local** en el computador que corre el bot. `borrar mis datos` elimina todo lo de esa persona.
 - Cada webhook se valida con la firma HMAC de Meta; los reintentos se ignoran por id; los mensajes de una misma persona se procesan en orden.
@@ -170,7 +172,7 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 
 ### Ejecutadas
 
-- **107 pruebas automáticas** (`npm test`), todas en verde:
+- **108 pruebas automáticas** (`npm test`), todas en verde:
   - Motor: caso principal ($4.583/h, 45,8 %, base $165.000, faltan $65.000), caso de cotización (piso $130.000; recargos 10 % y 20 % → $143.000 y $156.000; abrir $165.000; oferta $100.000 → $7.273/h, faltan $30.000, caben 8 h), invariante piso ≤ recomendado ≤ abrir, límites de franjas, lote de 3 prendas en 12 h, pérdidas, horas en cero.
   - Lectura local de pesos y duraciones en español colombiano.
   - Webhook: verificación, firma válida e inválida, deduplicación, estados ignorados, límites de botones y listas.

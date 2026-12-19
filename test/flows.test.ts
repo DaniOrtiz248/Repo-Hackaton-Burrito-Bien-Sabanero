@@ -81,7 +81,8 @@ function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
     /** Onboarding completo con tarifa $10.000/h y recargo 10 %. */
     async registrarse(ia: boolean) {
       await this.di('hola');
-      await this.toca(ia ? 'consent.si' : 'consent.no');
+      void ia; // sin extractor = sin IA
+      await this.toca('consent.si');
       await this.di('sí');
       await this.di('10 lucas');
       return this.toca('recargo.10');
@@ -113,6 +114,7 @@ describe('onboarding', () => {
     expect(hola.todo).toContain('Gemini');
     expect(hola.todo).toContain('No guardo tus audios');
     expect(hola.todo).toContain('consent.si');
+    expect(hola.todo).not.toContain('Sin IA');
 
     expect((await c.toca('consent.si')).todo).toContain('¿Te llamo *Ligia*?');
     expect((await c.di('sí')).todo).toContain('por *cada hora*');
@@ -128,7 +130,7 @@ describe('onboarding', () => {
   it('«10» a secas se entiende como $10.000', async () => {
     const c = conversacion();
     await c.di('hola');
-    await c.toca('consent.no');
+    await c.toca('consent.si');
     await c.di('Ligia');
     expect((await c.di('10')).todo).toContain('$10.000 por hora');
   });
@@ -394,6 +396,18 @@ describe('persistencia, historial y comandos', () => {
     expect(c.repo.getUser(NUM)).toBeNull();
     expect(c.repo.listJobs(NUM)).toHaveLength(0);
     expect((await c.di('hola')).todo).toContain('consent.si');
+  });
+
+  it('«reiniciar» borra todo sin preguntar y vuelve a la bienvenida, incluso a mitad del registro', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_A) });
+    await c.registrarse(true);
+    await c.di('cargar ejemplos');
+    const r = await c.di('Reiniciar');
+    expect(r.todo).toContain('Soy *Puntada Justa*');
+    expect(c.repo.listJobs(NUM)).toHaveLength(0);
+    expect(c.repo.getSession(NUM)?.state).toBe('onb.consent');
+    await c.toca('consent.si');
+    expect((await c.di('reiniciar')).todo).toContain('consent.si');
   });
 });
 

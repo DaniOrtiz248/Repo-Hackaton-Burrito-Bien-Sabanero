@@ -70,6 +70,12 @@ export function createBot(deps: BotDeps) {
 
     if (msg.kind === 'unsupported') return [texto('Por ahora entiendo texto, audios y fotos 🙏')];
 
+    // «reiniciar»: borra todo de este número y arranca de cero, sin confirmar (útil para demos).
+    if (msg.kind === 'text' && /^(reiniciar|empezar de nuevo|empezar de cero)$/.test(normalizar(msg.text ?? ''))) {
+      repo.deleteUserData(msg.from);
+      return onboarding({ ...ctx, user: null, state: 'nuevo', data: {} });
+    }
+
     if (!listo(user) || ctx.state.startsWith('onb.')) return onboarding(ctx);
 
     const global = comandoGlobal(ctx, user);
@@ -107,17 +113,14 @@ export function createBot(deps: BotDeps) {
 
     switch (ctx.state) {
       case 'onb.consent': {
-        const si = id === 'consent.si' || (msg.kind === 'text' && esSi(t));
-        const no = id === 'consent.no' || /sin ia|^no\b/.test(normalizar(t));
-        if (!si && !no) return [T.BIENVENIDA[1]!];
-        repo.updateUser(msg.from, { consentAI: si });
+        // Solo se informa del uso de IA; cualquier respuesta continúa.
+        repo.updateUser(msg.from, { consentAI: true });
         repo.setSession(msg.from, 'onb.nombre');
-        const extra = si ? '' : 'Listo, trabajo sin IA ✍️\n\n';
         return [
           texto(
             msg.profileName
-              ? `${extra}¿Te llamo *${msg.profileName}*? Responde «sí» o escríbeme cómo quieres que te llame.`
-              : `${extra}¿Cómo te llamo?`,
+              ? `¿Te llamo *${msg.profileName}*? Responde «sí» o escríbeme cómo quieres que te llame.`
+              : '¿Cómo te llamo?',
           ),
         ];
       }

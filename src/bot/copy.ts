@@ -26,11 +26,8 @@ export const BIENVENIDA: BotReply[] = [
   {
     type: 'buttons',
     body:
-      'Antes de empezar: para entender tus audios y fotos uso *Gemini de Google*. En su versión gratuita, Google puede usar lo que le envío para mejorar sus productos. *No guardo tus audios.*\n\nSi prefieres, funciono sin IA: te pregunto todo paso a paso por escrito.',
-    buttons: [
-      { id: 'consent.si', title: '✅ Acepto' },
-      { id: 'consent.no', title: '✍️ Sin IA' },
-    ],
+      'Antes de empezar: para entender tus audios y fotos uso *Gemini de Google*. En su versión gratuita, Google puede usar lo que le envío para mejorar sus productos. *No guardo tus audios.*',
+    buttons: [{ id: 'consent.si', title: '✅ Entendido' }],
   },
 ];
 
@@ -57,6 +54,7 @@ Palabras que entiendo en cualquier momento:
 • *menú* para volver al inicio
 • *cancelar* para dejar lo que estás haciendo
 • *mi tarifa* para cambiar cuánto quieres ganar por hora
+• *reiniciar* para borrar todo y empezar de cero
 • *borrar mis datos* para eliminar todo lo tuyo`;
 
 export const PEDIR_RELATO =
