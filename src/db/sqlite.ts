@@ -81,5 +81,8 @@ export function openDb(path: string): DB {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(MIGRACION);
+  // Columnas agregadas después de la primera versión (bases ya creadas).
+  const cols = db.prepare<[], { name: string }>('PRAGMA table_info(quotes)').all().map((c) => c.name);
+  if (!cols.includes('detalles')) db.exec('ALTER TABLE quotes ADD COLUMN detalles TEXT');
   return db;
 }

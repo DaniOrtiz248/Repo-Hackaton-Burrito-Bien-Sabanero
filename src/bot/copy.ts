@@ -54,6 +54,7 @@ Palabras que entiendo en cualquier momento:
 • *menú* para volver al inicio
 • *cancelar* para dejar lo que estás haciendo
 • *mi tarifa* para cambiar cuánto quieres ganar por hora
+• *tips* para ver cómo defender tu precio
 • *reiniciar* para borrar todo y empezar de cero
 • *borrar mis datos* para eliminar todo lo tuyo`;
 
@@ -210,19 +211,27 @@ export const BOTONES_COT: BotReply = {
   buttons: [
     { id: 'cot.cliente', title: '📤 Para el cliente' },
     { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
-    { id: 'menu.inicio', title: '🏠 Menú' },
+    { id: 'cot.valor', title: '💬 Defender precio' },
   ],
 };
 
 export const PEDIR_PLAZO =
   '¿Para cuándo lo puedes entregar? Por ejemplo: «en 8 días» o «el 24 de diciembre». Si todavía no sabes, escribe «a convenir».';
 
-export function mensajeCliente(p: { artesana: string; producto: string; cantidad: number; precioCOP: number; plazo: string }): string {
+export function mensajeCliente(p: {
+  artesana: string;
+  producto: string;
+  cantidad: number;
+  precioCOP: number;
+  plazo: string;
+  /** Frases de valor (bordado a mano, horas, técnica, materiales). */
+  valor: string[];
+}): string {
   return [
     `🧵 *Cotización · ${p.artesana}*`,
     '',
     `*${p.producto}*${p.cantidad > 1 ? ` × ${p.cantidad} piezas` : ''}`,
-    'Bordado a mano.',
+    ...p.valor,
     '',
     `💵 *Valor total:* ${cop(p.precioCOP)}`,
     `📅 *Entrega:* ${p.plazo}`,
@@ -234,7 +243,7 @@ export function mensajeCliente(p: { artesana: string; producto: string; cantidad
 }
 
 export const INSTRUCCION_REENVIO =
-  '☝️ Mantén presionado el mensaje de arriba y toca *Reenviar* para mandárselo a tu cliente. Si quieres cambiar algo, cópialo y edítalo antes de enviarlo. Yo no le escribo a nadie por ti.';
+  '☝️ Ese mensaje es para tu cliente: mantenlo presionado y toca *Reenviar*. Si quieres cambiar algo, cópialo y edítalo. Yo no le escribo a nadie por ti.\n\n• ¿Te ofrece menos? Escríbeme cuánto, por ejemplo «100 mil».\n• ¿Ya sabes la fecha de entrega? Escríbela, por ejemplo «en 8 días».';
 
 export const PEDIR_OFERTA = '¿Cuánto te ofrece el cliente por todo el encargo? Escríbelo o dímelo en audio.';
 
@@ -265,24 +274,56 @@ export function evaluacion(p: {
   }
 }
 
-export function contrapropuesta(p: { franja: EvaluacionOferta['franja']; ofertaCOP: number; producto: string; contraCOP: number; recomendadoCOP: number }): string {
+export function contrapropuesta(p: {
+  franja: EvaluacionOferta['franja'];
+  ofertaCOP: number;
+  producto: string;
+  contraCOP: number;
+  recomendadoCOP: number;
+  /** Frase de valor («Es bordado a mano y lleva unas 11 h de trabajo.»). */
+  valor: string;
+}): string {
   switch (p.franja) {
     case 'buen_trato':
       return `Hola, ¡listo! Quedamos en ${cop(p.ofertaCOP)} por ${p.producto.toLowerCase()}. Te aviso cuando empiece. 🧵`;
     case 'aceptable':
-      return `Hola, gracias por la propuesta. ¿Lo dejamos en ${cop(p.contraCOP)}? Así incluye todos los detalles del diseño. 🧵`;
+      return `Hola, gracias por la propuesta. ${p.valor} ¿Lo dejamos en ${cop(p.contraCOP)}? Así incluye todos los detalles del diseño. 🧵`;
     case 'no_alcanza_meta':
-      return `Hola, gracias por la propuesta. Por ${cop(p.ofertaCOP)} te puedo hacer un diseño más sencillo (menos relleno o menos colores). Si mantenemos el diseño completo, te lo dejo en ${cop(p.recomendadoCOP)}. 🧵`;
+      return `Hola, gracias por la propuesta. ${p.valor} Por ${cop(p.ofertaCOP)} te puedo hacer un diseño más sencillo (menos relleno o menos colores). Si mantenemos el diseño completo, te lo dejo en ${cop(p.recomendadoCOP)}. 🧵`;
     case 'no_cubre_gastos':
-      return `Hola, gracias por escribirme. Con ${cop(p.ofertaCOP)} no me alcanza ni para los materiales. Para hacerlo como lo quieres, el valor es ${cop(p.recomendadoCOP)}. 🧵`;
+      return `Hola, gracias por escribirme. ${p.valor} Con ${cop(p.ofertaCOP)} no me alcanza ni para los materiales. Para hacerlo como lo quieres, el valor es ${cop(p.recomendadoCOP)}. 🧵`;
   }
 }
 
 export const BOTONES_DESPUES_OFERTA: BotReply = {
   type: 'buttons',
-  body: 'Mensaje listo para reenviar ☝️ (puedes editarlo). ¿Algo más?',
+  body: 'Mensaje listo para reenviar ☝️ (puedes editarlo). Si te ofrece otra cifra, escríbemela.',
   buttons: [
+    { id: 'cot.cliente', title: '📤 Cotización' },
     { id: 'cot.oferta', title: '🤝 Otra oferta' },
+    { id: 'menu.inicio', title: '🏠 Menú' },
+  ],
+};
+
+// ───────────── Propuesta de valor ─────────────
+
+export function tipsTexto(tips: string[]): string {
+  return ['*Cómo defender tu precio* 💪', '', ...tips].join('\n\n');
+}
+
+export const TIPS_GENERALES = [
+  '🪡 *Di que es bordado a mano*, no de máquina, y nombra la técnica (calado, relleno, punto de cruz…).',
+  '⏱️ *Habla de tu tiempo:* cuántas horas o días te toma una pieza.',
+  '🎨 *Es hecho a pedido:* diseño y colores a gusto del cliente.',
+  '📷 *Muestra fotos* de trabajos anteriores o del avance.',
+  '🤝 *En vez de rebajar, cambia algo:* diseño más sencillo, menos colores, más días o un anticipo.',
+];
+
+export const BOTONES_DESPUES_VALOR: BotReply = {
+  type: 'buttons',
+  body: '☝️ El segundo mensaje es para tu cliente: mantenlo presionado y toca *Reenviar*, o cópialo y edítalo. Los consejos son solo para ti.',
+  buttons: [
+    { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
     { id: 'cot.cliente', title: '📤 Cotización' },
     { id: 'menu.inicio', title: '🏠 Menú' },
   ],

@@ -9,6 +9,7 @@ import { ExtractorError, type Extractor } from '../ai/extractor.js';
 import { calcularTrabajo, EntradaInvalida } from '../engine/calc.js';
 import { calcularRango, evaluarOferta, redondearPrecio } from '../engine/range.js';
 import { sugerirMinutos } from '../engine/similarity.js';
+import { detectarTecnicas, lineasValor, mensajeValorCliente, recordatorioValor, tipsValor, type DatosValor } from '../engine/valor.js';
 import { cop, duracion } from '../engine/format.js';
 import { esNada, esSi, normalizar, parseCOP } from './entender.js';
 import {
@@ -49,6 +50,10 @@ const MOTIVO: Record<string, string> = {
   formato: 'no pude leer bien ese mensaje',
   config: 'la IA no está configurada',
 };
+
+const PLAZO =
+  /\b(dias?|semanas?|mes|meses|lunes|martes|miercoles|jueves|viernes|sabado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|manana|pasado|entrega|a convenir)\b/;
+const DINERO = /(\bmil\b|lucas|\$|\bk\b|ofrec|pag|plata|millon|palo)/;
 
 /** Trabajos de ejemplo FICTICIOS para la demo de sugerencia de horas (rotulados como ilustrativos). */
 const EJEMPLOS = [
@@ -170,6 +175,8 @@ export function createBot(deps: BotDeps) {
       return [texto(`Tu meta actual es ${cop(user.tarifaHoraCOP!)} por hora.\n\n${T.PREGUNTA_TARIFA}`)];
     }
     if (/^cargar ejemplos$/.test(n)) return cargarEjemplos(ctx, user);
+    if (/^(tips|consejos|defender (el |mi )?precio|como defender (el |mi )?precio)$/.test(n))
+      return defenderPrecio(ctx, ctx.data.qid as number | undefined);
     if (/^borrar mis datos$/.test(n)) {
       return [
         {
@@ -205,18 +212,17 @@ export function createBot(deps: BotDeps) {
 
     // Cotización ya calculada: mensaje al cliente y negociación.
     const qid = ctx.data.qid as number | undefined;
+    if (id === 'cot.valor') return defenderPrecio(ctx, qid);
     if (qid && (id === 'cot.cliente' || id === 'cot.oferta')) {
       if (id === 'cot.oferta') {
         repo.setSession(ctx.msg.from, 'cot.oferta', { qid });
         return [texto(T.PEDIR_OFERTA)];
       }
-      const q = repo.getQuote(ctx.msg.from, qid);
-      if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
-      if (!q.plazo) {
-        repo.setSession(ctx.msg.from, 'cot.plazo', { qid });
-        return [texto(T.PEDIR_PLAZO)];
-      }
       return mensajeParaCliente(ctx, user, qid);
+    }
+    if (qid && id === 'cot.plazo') {
+      repo.setSession(ctx.msg.from, 'cot.plazo', { qid });
+      return [texto(T.PEDIR_PLAZO)];
     }
 
     // Sugerencia de horas por historial.
@@ -437,14 +443,16 @@ export function createBot(deps: BotDeps) {
         pisoCOP: rango.mostrar.pisoCOP,
         recomendadoCOP: rango.mostrar.recomendadoCOP,
         abrirCOP: rango.mostrar.abrirCOP,
+        tecnicas: detectarTecnicas(b.producto, b.relato, b.visual?.tecnica),
         gastos: b.gastos
           .filter((g) => !g.aportadoPorCliente)
           .map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importeCOP ?? 0 })),
       });
       repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+      const tips = tipsValor(datosValor(repo.getQuote(ctx.msg.from, qid)!)).slice(0, 4);
       const out: BotReply[] = [
         texto(
-          T.rangoTexto({
+          `${T.rangoTexto({
             producto: b.producto!,
             cantidad: b.cantidad ?? 1,
             minutos: b.minutos!,
@@ -453,12 +461,13 @@ export function createBot(deps: BotDeps) {
             recargoPct: user.recargoPct,
             margenRegateoPct: user.margenRegateoPct,
             rango,
-          }),
+          })}\n\n${T.tipsTexto(tips)}`,
         ),
       ];
-      // Si en el relato ya venía una oferta del cliente, se evalúa de una vez.
+      // Todo en un solo toque: rango y consejos (privados) + cotización lista para reenviar.
+      // Si en el relato ya venía una oferta del cliente, se evalúa en vez de cotizar.
       if (b.ofertaCOP) return [...out, ...evaluarYResponder(ctx, qid, b.ofertaCOP)];
-      return [...out, T.BOTONES_COT];
+      return [...out, ...mensajeParaCliente(ctx, user, qid)];
     } catch (e) {
       if (e instanceof EntradaInvalida || e instanceof RangeError) {
         repo.setSession(ctx.msg.from, 'cot.corregir', { b });
@@ -483,12 +492,22 @@ export function createBot(deps: BotDeps) {
     repo.updateQuote(ctx.msg.from, qid, { estado: 'enviada', precioFinalCOP: q.abrirCOP });
     repo.setSession(ctx.msg.from, 'cot.listo', { qid });
     return [
-      texto(T.mensajeCliente({ artesana: user.nombre!, producto: q.producto, cantidad: q.cantidad, precioCOP: q.abrirCOP, plazo: q.plazo ?? 'a convenir' })),
+      texto(
+        T.mensajeCliente({
+          artesana: user.nombre!,
+          producto: q.producto,
+          cantidad: q.cantidad,
+          precioCOP: q.abrirCOP,
+          plazo: q.plazo ?? 'a convenir',
+          valor: lineasValor(datosValor(q)),
+        }),
+      ),
       {
         type: 'buttons',
         body: T.INSTRUCCION_REENVIO,
         buttons: [
           { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
+          { id: 'cot.plazo', title: '📅 Poner fecha' },
           { id: 'menu.inicio', title: '🏠 Menú' },
         ],
       },
@@ -497,7 +516,15 @@ export function createBot(deps: BotDeps) {
 
   async function recibirOferta(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
     const qid = ctx.data.qid as number;
+    const n = normalizar(ctx.msg.text ?? '');
+    // Después de cotizar se puede escribir la fecha de entrega sin tocar ningún botón.
+    if (ctx.state === 'cot.listo' && ctx.msg.kind === 'text' && PLAZO.test(n) && !DINERO.test(n)) {
+      repo.updateQuote(ctx.msg.from, qid, { plazo: (ctx.msg.text ?? '').trim().slice(0, 60) });
+      return mensajeParaCliente(ctx, user, qid);
+    }
     let oferta: number | null = ctx.msg.kind === 'text' ? parseCOP(ctx.msg.text ?? '') : null;
+    // «100» a secas en una oferta = $100.000 (así se dice en Colombia).
+    if (oferta !== null && oferta > 0 && oferta < 1000) oferta *= 1000;
 
     if (oferta === null && ctx.msg.kind !== 'text' && usaIA(user)) {
       const q = repo.getQuote(ctx.msg.from, qid);
@@ -543,9 +570,42 @@ export function createBot(deps: BotDeps) {
     repo.setSession(ctx.msg.from, 'cot.listo', { qid });
     return [
       texto(T.evaluacion({ ofertaCOP, ev, rango, gastosCOP: q.gastosCOP, minutosEstimados: q.minutosEstimados })),
-      texto(T.contrapropuesta({ franja: ev.franja, ofertaCOP, producto: q.producto, contraCOP: contra, recomendadoCOP: rango.mostrar.recomendadoCOP })),
+      texto(
+        T.contrapropuesta({
+          franja: ev.franja,
+          ofertaCOP,
+          producto: q.producto,
+          contraCOP: contra,
+          recomendadoCOP: rango.mostrar.recomendadoCOP,
+          valor: recordatorioValor({ minutos: q.minutosEstimados, tecnicas: q.tecnicas ?? [] }),
+        }),
+      ),
       T.BOTONES_DESPUES_OFERTA,
     ];
+  }
+
+  // ───────────── Propuesta de valor ─────────────
+  /** Consejos para la artesana + mensaje de valor para reenviar al cliente. Sin cotización: consejos generales. */
+  function defenderPrecio(ctx: Ctx, qid: number | undefined): BotReply[] {
+    const q = qid ? repo.getQuote(ctx.msg.from, qid) : null;
+    if (!q) {
+      return [texto(T.tipsTexto(T.TIPS_GENERALES)), texto('Cuando cotices un encargo te doy consejos para ese trabajo y un mensaje listo para tu cliente.'), T.MENU];
+    }
+    const d = datosValor(q);
+    repo.setSession(ctx.msg.from, 'cot.listo', { qid: q.id });
+    return [texto(T.tipsTexto(tipsValor(d))), texto(mensajeValorCliente(d)), T.BOTONES_DESPUES_VALOR];
+  }
+
+  /** Datos de la propuesta de valor. En negociación se defiende el recomendado; antes, el precio para abrir. */
+  function datosValor(q: NonNullable<ReturnType<Repo['getQuote']>>): DatosValor {
+    return {
+      producto: q.producto,
+      cantidad: q.cantidad,
+      minutos: q.minutosEstimados,
+      materiales: q.gastos.filter((g) => g.categoria === 'material').map((g) => g.nombre),
+      tecnicas: q.tecnicas ?? [],
+      precioCOP: q.estado === 'negociando' ? q.recomendadoCOP : q.abrirCOP,
+    };
   }
 
   // ───────────── Mis trabajos ─────────────

@@ -21,9 +21,9 @@ Para una bordadora que trabaja desde la casa y recibe pedidos por WhatsApp, sabe
 | Función | Qué recibe la artesana |
 |---|---|
 | 💰 **¿Cuánto gané?** | Cuenta un trabajo terminado por audio o texto. El bot muestra lo que entendió (cada gasto por separado), pregunta **solo lo que falta**, ella confirma o corrige y recibe: remuneración por hora, % de su meta, cuánto debió cobrar y cuánto le faltó. |
-| 🧾 **Cotizar** | Describe un encargo nuevo. Recibe un **rango solo para ella**: *no bajes de* (piso), *precio recomendado* (con recargo) y *precio para abrir* (con margen de regateo). |
-| 📤 **Mensaje para el cliente** | Un mensaje limpio con producto, valor total y plazo, listo para **reenviar**. Nunca muestra costos internos, tarifa, piso ni margen. |
-| 🤝 **Me ofrecen menos** | Dice si la oferta es buen trato, aceptable, no alcanza la meta o no cubre gastos; cuántas horas máximo puede trabajar por ese valor y una **contrapropuesta editable**. |
+| 🧾 **Cotizar** | Describe un encargo nuevo y con **un solo toque** («Calcular rango») recibe: el **rango solo para ella** (*no bajes de*, *precio recomendado*, *precio para abrir*), **consejos para defender el precio** (sus horas, la técnica, qué ofrecer en vez de rebajar) y la **cotización lista para reenviar**. |
+| 📤 **Cotización para el cliente** | Producto, argumentos de valor (bordado a mano, horas de trabajo, técnica, materiales que pone ella), valor total y plazo. Nunca muestra costos internos, tarifa, piso ni margen. La fecha se agrega escribiéndola («en 8 días»), sin botones. |
+| 🤝 **Me ofrecen menos** | Basta escribir la cifra («me ofrece 100 mil»). Dice si la oferta es buen trato, aceptable, no alcanza la meta o no cubre gastos; cuántas horas máximo puede trabajar por ese valor y una **contrapropuesta editable** que recuerda el trabajo a mano. |
 | 📒 **Mis trabajos** | Historial con fecha, producto y $/h. Sirve para **sugerir horas** al cotizar algo parecido, mostrando de dónde sale la cifra. |
 
 El bot **nunca le escribe a terceros**: solo responde a la artesana. Ella decide qué reenviar.
@@ -151,7 +151,7 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 
 - Primer mensaje: aviso de privacidad (**Entendido**), nombre, meta por hora («10 lucas» sirve) y recargo.
 - Menú: **¿Cuánto gané?** · **Cotizar** · **Mis trabajos**. Un audio enviado desde el menú se toma como un trabajo terminado.
-- Palabras que funcionan siempre: `menú`, `cancelar`, `ayuda`, `mi tarifa`, `borrar mis datos` (pide confirmación) y `reiniciar` (borra todo sin preguntar y vuelve a la bienvenida; útil para demos).
+- Palabras que funcionan siempre: `menú`, `cancelar`, `ayuda`, `mi tarifa`, `borrar mis datos` (pide confirmación) `tips` (cómo defender el precio) y `reiniciar` (borra todo sin preguntar y vuelve a la bienvenida; útil para demos).
 - Desde el computador: `npm run reset -- 9336` borra los números que terminan en 9336; `npm run reset -- --todos` borra todos.
 - `cargar ejemplos` agrega 3 trabajos **ficticios** (blusas calado de 10, 12 y 11 h) marcados «(Ej.)», para mostrar la sugerencia de horas.
 
@@ -172,11 +172,11 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 
 ### Ejecutadas
 
-- **108 pruebas automáticas** (`npm test`), todas en verde:
+- **114 pruebas automáticas** (`npm test`), todas en verde:
   - Motor: caso principal ($4.583/h, 45,8 %, base $165.000, faltan $65.000), caso de cotización (piso $130.000; recargos 10 % y 20 % → $143.000 y $156.000; abrir $165.000; oferta $100.000 → $7.273/h, faltan $30.000, caben 8 h), invariante piso ≤ recomendado ≤ abrir, límites de franjas, lote de 3 prendas en 12 h, pérdidas, horas en cero.
   - Lectura local de pesos y duraciones en español colombiano.
   - Webhook: verificación, firma válida e inválida, deduplicación, estados ignorados, límites de botones y listas.
-  - Conversaciones completas con IA simulada: caso principal por texto, por audio y sin IA; «tres tardes» sin duración; media compra; tela del cliente; anticipo y saldo sin duplicar; correcciones; IA sin cuota o sin red; persistencia tras reiniciar; historial; borrar datos; cotización completa; mensaje al cliente sin datos internos; las cuatro franjas de contraoferta; sugerencia de horas con ejemplos ilustrativos.
+  - Conversaciones completas con IA simulada: caso principal por texto, por audio y sin IA; «tres tardes» sin duración; media compra; tela del cliente; anticipo y saldo sin duplicar; correcciones; IA sin cuota o sin red; persistencia tras reiniciar; historial; borrar datos; cotización completa; mensaje al cliente sin datos internos; las cuatro franjas de contraoferta; propuesta de valor sin datos internos; sugerencia de horas con ejemplos ilustrativos.
 - **Integración real con Gemini** (`gemini-3.1-flash-lite`, texto): el caso principal se extrajo exacto (720 min, 3 gastos, pago total $100.000); «tres tardes» devolvió minutos nulos y la pregunta «¿Cuántas horas trabajaste cada tarde?»; anticipo y saldo quedaron separados; el encargo con tela de la clienta y oferta de $100.000 se extrajo correctamente.
 - **Integración real con WhatsApp** (número de prueba de Meta): «hola» → bienvenida y botones recibidos en el celular; botón **Acepto** respondido.
 

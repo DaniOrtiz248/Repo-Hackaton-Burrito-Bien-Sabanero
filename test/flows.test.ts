@@ -435,7 +435,7 @@ async function cotizarCasoB(oferta?: number) {
 }
 
 describe('Cotizar — caso B', () => {
-  it('resumen con tela del cliente y rango piso / recomendado / abrir', async () => {
+  it('un solo toque en «Calcular rango»: rango y consejos para ella + cotización lista para reenviar', async () => {
     const { c, ia, resumen } = await cotizarCasoB();
     expect(ia.llamadas[0]).toMatchObject({ modo: 'cotizacion', etapa: 'captura' });
     expect(resumen.todo).toContain('Tela: lo puso el cliente');
@@ -444,26 +444,43 @@ describe('Cotizar — caso B', () => {
     expect(resumen.todo).toContain('cot.ok');
 
     const r = await c.toca('cot.ok');
-    expect(r.todo).toContain('*No bajes de:* $130.000');
-    expect(r.todo).toContain('*Precio recomendado:* $143.000 (+10 % de recargo)');
-    expect(r.todo).toContain('*Para abrir la conversación:* $165.000 (+15 % para regatear)');
-    expect(r.todo).toContain('Tienes hasta *$35.000* para rebajar sin perder');
-    expect(r.todo).toContain('cot.cliente');
-  });
+    const [privado, cliente] = r.replies.map((x) => (x.type === 'text' ? x.body : ''));
+    expect(privado).toContain('*No bajes de:* $130.000');
+    expect(privado).toContain('*Precio recomendado:* $143.000 (+10 % de recargo)');
+    expect(privado).toContain('*Para abrir la conversación:* $165.000 (+15 % para regatear)');
+    expect(privado).toContain('Tienes hasta *$35.000* para rebajar sin perder');
+    expect(privado).toContain('Cómo defender tu precio');
+    expect(privado).toContain('11 h de trabajo a mano');
+    expect(privado).toContain('En vez de rebajar');
 
-  it('mensaje para el cliente: pide plazo, muestra solo el precio y oculta costos internos', async () => {
-    const { c } = await cotizarCasoB();
-    await c.toca('cot.ok');
-    expect((await c.toca('cot.cliente')).todo).toContain('¿Para cuándo lo puedes entregar?');
-    const r = await c.di('en 8 días');
-    const mensaje = r.replies[0]!.type === 'text' ? r.replies[0]!.body : '';
-    expect(mensaje).toContain('Cotización · Ligia');
-    expect(mensaje).toContain('*Valor total:* $165.000');
-    expect(mensaje).toContain('*Entrega:* en 8 días');
+    expect(cliente).toContain('Cotización · Ligia');
+    expect(cliente).toContain('Bordado a mano, puntada por puntada: unas *11 h de trabajo*');
+    expect(cliente).toContain('Yo pongo los materiales: hilos');
+    expect(cliente).toContain('*Valor total:* $165.000');
+    expect(cliente).toContain('*Entrega:* a convenir');
     for (const interno of ['130.000', '143.000', '20.000', '10.000', 'No bajes', 'recargo', 'regatear', 'meta'])
-      expect(mensaje).not.toContain(interno);
+      expect(cliente).not.toContain(interno);
     expect(r.todo).toContain('Reenviar');
     expect(r.todo).toContain('Yo no le escribo a nadie por ti');
+    expect(r.replies).toHaveLength(3);
+  });
+
+  it('la fecha de entrega se escribe sin botones y regenera la cotización', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    const r = await c.di('en 8 días');
+    expect(r.todo).toContain('*Entrega:* en 8 días');
+    expect(r.todo).toContain('*Valor total:* $165.000');
+    expect((await c.toca('cot.plazo')).todo).toContain('¿Para cuándo lo puedes entregar?');
+    expect((await c.di('el 24 de diciembre')).todo).toContain('*Entrega:* el 24 de diciembre');
+  });
+
+  it('la oferta se puede escribir directo después de cotizar, sin tocar botones', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    const r = await c.di('me ofrece 100');
+    expect(r.todo).toContain('No alcanza tu meta');
+    expect(r.todo).toContain('Te faltan $30.000');
   });
 
   it("contraoferta de $100.000 (caso B'): no alcanza, $7.273/h, faltan $30.000, máximo 8 h", async () => {
@@ -550,5 +567,51 @@ describe('Sugerencia de horas con trabajos propios', () => {
     expect(sugerirMinutos([], 'Mantel', 1)).toBeNull();
     expect(sugerirMinutos([{ producto: 'Blusa', fecha: 'x', cantidad: 1, minutos: 600 }], 'Mantel', 1)).toBeNull();
     expect(sugerirMinutos([{ producto: 'Blusa', fecha: 'x', cantidad: 3, minutos: 720 }], 'blusas', 2)?.minutos).toBe(480);
+  });
+});
+
+describe('Defender el precio (propuesta de valor)', () => {
+  it('con técnica: los consejos la nombran y la cotización la explica al cliente', async () => {
+    const ia = iaFalsa({ ...CASO_B, producto: 'Blusa calada' });
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.cotizar');
+    await c.di('Me encargaron una blusa calada, la tela la pone la clienta, hilos 20 mil, 11 horas');
+    const r = await c.toca('cot.ok');
+    const [privado, cliente] = r.replies.map((x) => (x.type === 'text' ? x.body : ''));
+    expect(privado).toContain('*Nombra la técnica:* calado');
+    expect(cliente).toContain('El calado se hace a mano');
+    expect((await c.di('tips')).todo).toContain('el valor es *$165.000*');
+  });
+
+  it('en negociación defiende el recomendado y la contrapropuesta recuerda el trabajo a mano', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    await c.toca('cot.oferta');
+    const oferta = await c.di('100 mil');
+    expect(oferta.todo).toContain('Es bordado a mano y lleva unas 11 h de trabajo.');
+    expect((await c.di('tips')).todo).toContain('el valor es *$143.000*');
+  });
+
+  it('por varias piezas sugiere hablar del precio por pieza', async () => {
+    const { tipsValor } = await import('../src/engine/valor.js');
+    const tips = tipsValor({ producto: 'Servilletas', cantidad: 6, minutos: 600, materiales: [], tecnicas: [], precioCOP: 200_000 });
+    expect(tips.join('\n')).toContain('6 piezas a $33.400 cada una');
+    expect(tips.join('\n')).toContain('Di que es bordado a mano');
+  });
+
+  it('«tips» sin cotización da consejos generales', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    const r = await c.di('tips');
+    expect(r.todo).toContain('Cómo defender tu precio');
+    expect(r.todo).toContain('menu.cotizar');
+  });
+
+  it('reconoce técnicas sin confundir palabras', async () => {
+    const { detectarTecnicas } = await import('../src/engine/valor.js');
+    expect(detectarTecnicas('Mantel con calado y relleno', null)).toEqual(['calado', 'relleno']);
+    expect(detectarTecnicas('Blusa', 'en punto de cruz con sus iniciales')).toEqual(['punto de cruz', 'personalizado con nombre o iniciales']);
+    expect(detectarTecnicas('Blusa sencilla')).toEqual([]);
   });
 });

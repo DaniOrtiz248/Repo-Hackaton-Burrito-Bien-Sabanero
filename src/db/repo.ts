@@ -46,6 +46,8 @@ export type CotizacionNueva = {
   recomendadoCOP: number;
   abrirCOP: number;
   gastos: GastoGuardado[];
+  /** Técnicas o detalles reconocidos (para la propuesta de valor). */
+  tecnicas?: string[];
 };
 
 export type Cotizacion = CotizacionNueva & {
@@ -72,6 +74,7 @@ type FilaCotizacion = {
   precio_final_cop: number | null;
   plazo: string | null;
   estado: string;
+  detalles: string | null;
 };
 
 type FilaUsuario = {
@@ -122,9 +125,9 @@ export function createRepo(db: DB) {
     getJob: db.prepare<[string, number], FilaTrabajo>('SELECT * FROM jobs WHERE phone = ? AND id = ?'),
     insertQuote: db.prepare(
       `INSERT INTO quotes (phone, producto, cantidad, minutos_estimados, gastos_cop, tarifa_hora_cop, recargo_pct,
-         margen_regateo_pct, piso_cop, recomendado_cop, abrir_cop)
+         margen_regateo_pct, piso_cop, recomendado_cop, abrir_cop, detalles)
        VALUES (@phone, @producto, @cantidad, @minutosEstimados, @gastosCOP, @tarifaHoraCOP, @recargoPct,
-         @margenRegateoPct, @pisoCOP, @recomendadoCOP, @abrirCOP)`,
+         @margenRegateoPct, @pisoCOP, @recomendadoCOP, @abrirCOP, @detalles)`,
     ),
     insertQuoteExpense: db.prepare('INSERT INTO expenses (quote_id, nombre, categoria, importe_cop) VALUES (?, ?, ?, ?)'),
     getQuote: db.prepare<[string, number], FilaCotizacion>('SELECT * FROM quotes WHERE phone = ? AND id = ?'),
@@ -225,7 +228,8 @@ export function createRepo(db: DB) {
 
     saveQuote(phone: string, c: CotizacionNueva): number {
       return db.transaction(() => {
-        const { lastInsertRowid } = q.insertQuote.run({ phone, ...c });
+        const { gastos: _g, tecnicas, ...fila } = c;
+        const { lastInsertRowid } = q.insertQuote.run({ phone, ...fila, detalles: JSON.stringify(tecnicas ?? []) });
         const id = Number(lastInsertRowid);
         for (const g of c.gastos) q.insertQuoteExpense.run(id, g.nombre, g.categoria, g.importeCOP);
         return id;
@@ -251,6 +255,7 @@ export function createRepo(db: DB) {
         precioFinalCOP: f.precio_final_cop,
         plazo: f.plazo,
         estado: f.estado,
+        tecnicas: f.detalles ? (JSON.parse(f.detalles) as string[]) : [],
         gastos: q.quoteExpenses.all(f.id).map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importe_cop })),
       };
     },
