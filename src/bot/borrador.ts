@@ -27,6 +27,8 @@ export type Borrador = {
   /** true cuando la artesana ya dijo qué gastó (aunque sea «nada»). */
   gastosDichos: boolean;
   pagoCOP: number | null;
+  /** Solo en cotización: lo que ofrece el cliente, si ya lo dijo. */
+  ofertaCOP?: number | null;
   /** Preguntas redactadas por la IA para un campo (p. ej. minutos → «¿cuántas horas cada tarde?»). */
   preguntasIA?: Partial<Record<Campo, string>>;
   contradicciones: string[];
@@ -89,7 +91,8 @@ export function desdeExtraccion(e: Extraction, relato?: string): Borrador {
       aportadoPorCliente: g.aportadoPorCliente,
     })),
     gastosDichos: e.gastos.length > 0,
-    pagoCOP: pagoDesde(e.pagos),
+    pagoCOP: e.modo === 'cotizacion' ? null : pagoDesde(e.pagos),
+    ofertaCOP: e.ofertaCOP,
     preguntasIA,
     contradicciones: e.contradicciones,
     porConfirmar: e.porConfirmar,
@@ -107,6 +110,7 @@ export function unir(viejo: Borrador, nuevo: Borrador): Borrador {
     gastos: nuevo.gastosDichos ? nuevo.gastos : viejo.gastos,
     gastosDichos: nuevo.gastosDichos || viejo.gastosDichos,
     pagoCOP: nuevo.pagoCOP ?? viejo.pagoCOP,
+    ofertaCOP: nuevo.ofertaCOP ?? viejo.ofertaCOP ?? null,
     preguntasIA: nuevo.preguntasIA,
     contradicciones: nuevo.contradicciones,
     porConfirmar: nuevo.porConfirmar,
@@ -136,9 +140,9 @@ export function pendiente(b: Borrador): Pendiente | null {
 }
 
 /** El borrador en la forma del esquema Extraction, para mandarlo a la IA como contexto. */
-export function aExtraccion(b: Borrador): Extraction {
+export function aExtraccion(b: Borrador, modo: Extraction['modo'] = 'trabajo_terminado'): Extraction {
   return {
-    modo: 'trabajo_terminado',
+    modo,
     producto: b.producto,
     cantidad: b.cantidad,
     esLote: b.cantidad === null ? null : b.cantidad > 1,
@@ -150,8 +154,8 @@ export function aExtraccion(b: Borrador): Extraction {
       consumido: null,
       aportadoPorCliente: g.aportadoPorCliente,
     })),
-    pagos: b.pagoCOP === null ? [] : [{ tipo: 'total', importeCOP: b.pagoCOP }],
-    ofertaCOP: null,
+    pagos: b.pagoCOP === null || modo === 'cotizacion' ? [] : [{ tipo: 'total', importeCOP: b.pagoCOP }],
+    ofertaCOP: b.ofertaCOP ?? null,
     sugerenciasVisuales: b.visual ?? null,
     faltantes: [],
     contradicciones: b.contradicciones,
@@ -240,6 +244,9 @@ export function relatoLocal(texto: string): Borrador {
   b.minutos = parseDuracion(texto);
   const n = normalizar(texto);
 
+  const oferta = n.match(/\b(me ofrecen|ofrecen|me ofrece|ofrece|ofrecio|me pagarian|pagaria)\b(.*)$/);
+  if (oferta) b.ofertaCOP = parseCOP(oferta[2]!);
+
   const pago = n.match(/\b(me pagaron|pagaron|me dieron|cobre|recibi)\b(.*)$/);
   if (pago) b.pagoCOP = parseCOP(pago[2]!);
 
@@ -252,4 +259,21 @@ export function relatoLocal(texto: string): Borrador {
     }
   }
   return b;
+}
+
+/** Qué falta para cotizar un encargo nuevo. No pide pago: todavía no hay. */
+export function pendienteCot(b: Borrador): Pendiente | null {
+  const p = (campo: Campo, porDefecto: string): Pendiente => ({ campo, pregunta: b.preguntasIA?.[campo] ?? porDefecto });
+
+  if (!b.producto) return p('producto', '¿Qué te encargaron? Por ejemplo: una blusa bordada, un mantel, 3 servilletas.');
+  if (!b.cantidad) return p('cantidad', '¿Cuántas piezas son?');
+  if (!b.gastosDichos)
+    return p(
+      'gastos',
+      '¿Qué materiales o gastos pones tú y cuánto te cuestan? Dímelo así: «hilos 20 mil, transporte 5 mil». Si el cliente pone todo, escribe «nada».',
+    );
+  const i = b.gastos.findIndex((g) => !g.aportadoPorCliente && g.importeCOP === null);
+  if (i >= 0) return p(`gasto:${i}`, `¿Cuánto te cuesta lo que vas a usar de ${b.gastos[i]!.nombre.toLowerCase()}?`);
+  if (!b.minutos) return p('minutos', '¿Cuántas horas crees que te vas a demorar en total?');
+  return null;
 }

@@ -1,11 +1,16 @@
 // Máquina de estados de la conversación. Devuelve respuestas abstractas (BotReply):
 // no sabe nada de WhatsApp, así que también corre en pruebas y en el simulador de consola.
-import type { BotReply, InboundMessage } from '../types.js';
+//
+// «¿Cuánto gané?» (gane.*) y «Cotizar» (cot.*) comparten el mismo ciclo:
+//   relato → preguntas por lo que falta → resumen para confirmar/corregir → cálculo determinista.
+import type { BotReply, Extraction, InboundMessage } from '../types.js';
 import type { Repo, Usuario } from '../db/repo.js';
 import { ExtractorError, type Extractor } from '../ai/extractor.js';
 import { calcularTrabajo, EntradaInvalida } from '../engine/calc.js';
+import { calcularRango, evaluarOferta, redondearPrecio } from '../engine/range.js';
+import { sugerirMinutos } from '../engine/similarity.js';
 import { cop, duracion } from '../engine/format.js';
-import { esSi, normalizar, parseCOP } from './entender.js';
+import { esNada, esSi, normalizar, parseCOP } from './entender.js';
 import {
   aExtraccion,
   borradorVacio,
@@ -13,11 +18,13 @@ import {
   desdeExtraccion,
   gastosPropios,
   pendiente,
+  pendienteCot,
   relatoLocal,
   responderLocal,
   unir,
   type Borrador,
   type Campo,
+  type Pendiente,
 } from './borrador.js';
 import * as T from './copy.js';
 
@@ -28,10 +35,13 @@ export type BotDeps = {
   descargarMedia?: (mediaId: string) => Promise<{ data: Buffer; mimeType: string }>;
 };
 
+type Modo = T.Modo;
 type Avisar = (reply: BotReply) => Promise<unknown>;
 type Ctx = { msg: InboundMessage; user: Usuario | null; state: string; data: Record<string, unknown>; avisar: Avisar };
 
 const texto = (s: string): BotReply => ({ type: 'text', body: s });
+const modoIA = (m: Modo): Extraction['modo'] => (m === 'gane' ? 'trabajo_terminado' : 'cotizacion');
+const faltaPara = (m: Modo, b: Borrador): Pendiente | null => (m === 'gane' ? pendiente(b) : pendienteCot(b));
 
 const MOTIVO: Record<string, string> = {
   cuota: 'la IA está con mucha demanda',
@@ -39,6 +49,13 @@ const MOTIVO: Record<string, string> = {
   formato: 'no pude leer bien ese mensaje',
   config: 'la IA no está configurada',
 };
+
+/** Trabajos de ejemplo FICTICIOS para la demo de sugerencia de horas (rotulados como ilustrativos). */
+const EJEMPLOS = [
+  { producto: 'Blusa calado', minutos: 600, fecha: '2026-11-20' },
+  { producto: 'Blusa calado', minutos: 720, fecha: '2026-11-28' },
+  { producto: 'Blusa calado', minutos: 660, fecha: '2026-12-06' },
+];
 
 export function createBot(deps: BotDeps) {
   const { repo } = deps;
@@ -60,19 +77,26 @@ export function createBot(deps: BotDeps) {
 
     if (msg.kind === 'button' || msg.kind === 'list') return boton(ctx, user, msg.replyId ?? '');
 
-    switch (ctx.state) {
-      case 'gane.relato':
-        return recibirRelato(ctx, user);
-      case 'gane.pregunta':
-        return responderPregunta(ctx, user);
-      case 'gane.confirmar':
-      case 'gane.corregir':
-        return corregir(ctx, user);
-      case 'cfg.tarifa':
-        return cambiarTarifa(ctx, user);
-      default:
-        return enMenu(ctx, user);
+    const [modo, etapa] = ctx.state.split('.') as [string, string | undefined];
+    if (modo === 'gane' || modo === 'cot') {
+      const m = modo as Modo;
+      switch (etapa) {
+        case 'relato':
+          return recibirRelato(ctx, user, m);
+        case 'pregunta':
+          return responderPregunta(ctx, user, m);
+        case 'confirmar':
+        case 'corregir':
+          return corregir(ctx, user, m);
+        case 'plazo':
+          return recibirPlazo(ctx, user);
+        case 'oferta':
+        case 'listo':
+          return recibirOferta(ctx, user);
+      }
     }
+    if (ctx.state === 'cfg.tarifa') return cambiarTarifa(ctx, user);
+    return enMenu(ctx, user);
   }
 
   // ───────────── Primera vez ─────────────
@@ -142,11 +166,12 @@ export function createBot(deps: BotDeps) {
       repo.setSession(ctx.msg.from, 'cfg.tarifa');
       return [texto(`Tu meta actual es ${cop(user.tarifaHoraCOP!)} por hora.\n\n${T.PREGUNTA_TARIFA}`)];
     }
+    if (/^cargar ejemplos$/.test(n)) return cargarEjemplos(ctx, user);
     if (/^borrar mis datos$/.test(n)) {
       return [
         {
           type: 'buttons',
-          body: '¿Seguro? Voy a borrar tu nombre, tu tarifa y todos tus trabajos. *No se puede deshacer.*',
+          body: '¿Seguro? Voy a borrar tu nombre, tu tarifa, tus trabajos y tus cotizaciones. *No se puede deshacer.*',
           buttons: [
             { id: 'borrar.si', title: '🗑️ Sí, borrar todo' },
             { id: 'borrar.no', title: 'No, déjalo' },
@@ -165,9 +190,8 @@ export function createBot(deps: BotDeps) {
   // ───────────── Botones ─────────────
   async function boton(ctx: Ctx, user: Usuario, id: string): Promise<BotReply[]> {
     if (id === 'menu.inicio') return irAlMenu(ctx);
-    if (id === 'menu.gane') return empezarGane(ctx, user);
-    if (id === 'menu.cotizar')
-      return irAlMenu(ctx, 'La cotización con rango para regatear la estamos terminando de bordar 🧵 Muy pronto.');
+    if (id === 'menu.gane') return empezar(ctx, user, 'gane');
+    if (id === 'menu.cotizar') return empezar(ctx, user, 'cot');
     if (id === 'menu.trabajos') return misTrabajos(ctx);
     if (id.startsWith('job.')) return detalleTrabajo(ctx, Number(id.slice(4)));
     if (id === 'borrar.si') {
@@ -176,14 +200,43 @@ export function createBot(deps: BotDeps) {
     }
     if (id === 'borrar.no') return irAlMenu(ctx, 'Perfecto, no borré nada.');
 
-    if (ctx.state === 'gane.confirmar' || ctx.state === 'gane.corregir') {
+    // Cotización ya calculada: mensaje al cliente y negociación.
+    const qid = ctx.data.qid as number | undefined;
+    if (qid && (id === 'cot.cliente' || id === 'cot.oferta')) {
+      if (id === 'cot.oferta') {
+        repo.setSession(ctx.msg.from, 'cot.oferta', { qid });
+        return [texto(T.PEDIR_OFERTA)];
+      }
+      const q = repo.getQuote(ctx.msg.from, qid);
+      if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
+      if (!q.plazo) {
+        repo.setSession(ctx.msg.from, 'cot.plazo', { qid });
+        return [texto(T.PEDIR_PLAZO)];
+      }
+      return mensajeParaCliente(ctx, user, qid);
+    }
+
+    // Sugerencia de horas por historial.
+    if (ctx.state === 'cot.pregunta' && (id === 'cot.usar_sugerido' || id === 'cot.otro_tiempo')) {
       const b = ctx.data.b as Borrador;
-      if (id === 'gane.ok') return finalizarGane(ctx, user, b);
-      if (id === 'gane.corregir') {
-        repo.setSession(ctx.msg.from, 'gane.corregir', { b });
+      if (id === 'cot.usar_sugerido' && typeof ctx.data.sugeridoMin === 'number')
+        return avanzar(ctx, { ...b, minutos: ctx.data.sugeridoMin }, 'cot');
+      repo.setSession(ctx.msg.from, 'cot.pregunta', { b, campo: 'minutos', sinSugerencia: true });
+      return [texto('¿Cuántas horas crees que te vas a demorar en total?')];
+    }
+
+    // Confirmar / corregir / cancelar el resumen.
+    const [modo, etapa] = ctx.state.split('.');
+    const [bm, accion] = id.split('.');
+    if ((modo === 'gane' || modo === 'cot') && bm === modo && (etapa === 'confirmar' || etapa === 'corregir')) {
+      const m = modo as Modo;
+      const b = ctx.data.b as Borrador;
+      if (accion === 'ok') return m === 'gane' ? finalizarGane(ctx, user, b) : finalizarCot(ctx, user, b);
+      if (accion === 'corregir') {
+        repo.setSession(ctx.msg.from, `${m}.corregir`, { b });
         return [texto(T.PEDIR_CORRECCION)];
       }
-      if (id === 'gane.cancelar') return irAlMenu(ctx, 'Listo, no guardé nada.');
+      if (accion === 'cancelar') return irAlMenu(ctx, 'Listo, no guardé nada.');
     }
     return irAlMenu(ctx, 'Ese botón ya no está activo.');
   }
@@ -192,102 +245,103 @@ export function createBot(deps: BotDeps) {
   async function enMenu(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
     const { msg } = ctx;
     // Un audio o una foto desde el menú se toma como el relato de un trabajo terminado.
-    if (msg.kind === 'audio' || msg.kind === 'image') return recibirRelato(ctx, user);
+    if (msg.kind === 'audio' || msg.kind === 'image') return recibirRelato(ctx, user, 'gane');
 
     const n = normalizar(msg.text ?? '');
-    if (/\b(gane|ganancia|cuanto me quedo)\b/.test(n)) return empezarGane(ctx, user);
-    if (/\b(cotiz|cuanto cobro|cuanto cobrar)/.test(n)) return boton(ctx, user, 'menu.cotizar');
+    if (/\b(gane|ganancia|cuanto me quedo)\b/.test(n)) return empezar(ctx, user, 'gane');
+    if (/\b(cotiz|cuanto cobro|cuanto cobrar|encargo)/.test(n)) return empezar(ctx, user, 'cot');
     if (/\b(trabajos|historial)\b/.test(n)) return misTrabajos(ctx);
     // Si parece un relato (trae tiempo o plata), se procesa directo.
-    if (/\b(hora|dia|tarde|demore|gaste|pagaron|mil|lucas)/.test(n) && n.length > 25) return recibirRelato(ctx, user);
+    if (/\b(hora|dia|tarde|demore|gaste|pagaron|mil|lucas)/.test(n) && n.length > 25) return recibirRelato(ctx, user, 'gane');
 
     const saludo = /^(hola|buenas|buenos|buen dia|hey|ola)/.test(n) ? `¡Hola, ${user.nombre}! 🌸` : undefined;
     return irAlMenu(ctx, saludo);
   }
 
-  // ───────────── ¿Cuánto gané? ─────────────
-  function empezarGane(ctx: Ctx, user: Usuario): BotReply[] {
+  // ───────────── Ciclo compartido: relato → preguntas → confirmación ─────────────
+  function empezar(ctx: Ctx, user: Usuario, m: Modo): BotReply[] {
     if (usaIA(user)) {
-      repo.setSession(ctx.msg.from, 'gane.relato');
-      return [texto(T.PEDIR_RELATO)];
+      repo.setSession(ctx.msg.from, `${m}.relato`);
+      return [texto(m === 'gane' ? T.PEDIR_RELATO : T.PEDIR_ENCARGO)];
     }
-    return avanzar(ctx, borradorVacio(), 'Vamos paso a paso ✍️');
+    return avanzar(ctx, borradorVacio(), m, 'Vamos paso a paso ✍️');
   }
 
-  async function recibirRelato(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
+  async function recibirRelato(ctx: Ctx, user: Usuario, m: Modo): Promise<BotReply[]> {
     const { msg } = ctx;
     const t = msg.text?.trim() ?? '';
     const conMedia = msg.kind === 'audio' || msg.kind === 'image';
 
     if (!usaIA(user)) {
       if (conMedia) return [texto(T.SIN_IA_AUDIO)];
-      return avanzar(ctx, relatoLocal(t));
+      return avanzar(ctx, relatoLocal(t), m);
     }
 
     await ctx.avisar(texto(msg.kind === 'audio' ? 'Escuchando tu audio… 🎧' : 'Estoy revisando… ⏳'));
     try {
       const media = conMedia ? await descargar(msg) : undefined;
-      const e = await deps.extractor!.extract({ modo: 'trabajo_terminado', etapa: 'captura', texto: t || undefined, media });
-      return avanzar(ctx, desdeExtraccion(e, t || undefined));
+      const e = await deps.extractor!.extract({ modo: modoIA(m), etapa: 'captura', texto: t || undefined, media });
+      return avanzar(ctx, desdeExtraccion(e, t || undefined), m);
     } catch (e) {
       const motivo = e instanceof ExtractorError ? MOTIVO[e.motivo] : 'algo falló';
       if (conMedia) {
-        repo.setSession(msg.from, 'gane.relato');
+        repo.setSession(msg.from, `${m}.relato`);
         return [texto(`Uy, ${motivo} y no pude ${msg.kind === 'audio' ? 'escuchar el audio' : 'ver la foto'} 🙏 ¿Me lo escribes?`)];
       }
-      return avanzar(ctx, relatoLocal(t), `Uy, ${motivo}. No te preocupes: te pregunto paso a paso.`);
+      return avanzar(ctx, relatoLocal(t), m, `Uy, ${motivo}. No te preocupes: te pregunto paso a paso.`);
     }
   }
 
-  async function responderPregunta(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
+  async function responderPregunta(ctx: Ctx, user: Usuario, m: Modo): Promise<BotReply[]> {
     const b = ctx.data.b as Borrador;
     const campo = ctx.data.campo as Campo;
     const t = ctx.msg.text?.trim() ?? '';
 
     if (ctx.msg.kind === 'text') {
       const local = responderLocal(b, campo, t);
-      if (local) return avanzar(ctx, local);
+      if (local) return avanzar(ctx, local, m);
     }
     if (usaIA(user)) {
-      const nuevo = await conIA(ctx, b);
+      const nuevo = await conIA(ctx, b, m);
       if (nuevo) {
-        const sigue = pendiente(nuevo);
+        const sigue = faltaPara(m, nuevo);
         if (sigue?.campo === campo) return [texto(`${T.NO_ENTENDI}\n\n${sigue.pregunta}`)];
-        return avanzar(ctx, nuevo);
+        return avanzar(ctx, nuevo, m);
       }
     } else if (ctx.msg.kind !== 'text') return [texto(T.SIN_IA_AUDIO)];
 
-    return [texto(`${T.NO_ENTENDI}\n\n${pendiente(b)?.pregunta ?? ''}`)];
+    return [texto(`${T.NO_ENTENDI}\n\n${faltaPara(m, b)?.pregunta ?? ''}`)];
   }
 
-  async function corregir(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
+  async function corregir(ctx: Ctx, user: Usuario, m: Modo): Promise<BotReply[]> {
     const b = ctx.data.b as Borrador;
-    if (ctx.msg.kind === 'text' && esSi(ctx.msg.text ?? '') && ctx.state === 'gane.confirmar') return finalizarGane(ctx, user, b);
+    if (ctx.msg.kind === 'text' && esSi(ctx.msg.text ?? '') && ctx.state.endsWith('.confirmar'))
+      return m === 'gane' ? finalizarGane(ctx, user, b) : finalizarCot(ctx, user, b);
 
     let nuevo: Borrador | null = null;
     if (ctx.msg.kind === 'text') nuevo = corregirLocal(b, ctx.msg.text ?? '');
-    if (!nuevo && usaIA(user)) nuevo = await conIA(ctx, b);
+    if (!nuevo && usaIA(user)) nuevo = await conIA(ctx, b, m);
     if (!nuevo) {
-      repo.setSession(ctx.msg.from, 'gane.corregir', { b });
+      repo.setSession(ctx.msg.from, `${m}.corregir`, { b });
       return [texto(`${T.NO_ENTENDI}\n\n${T.PEDIR_CORRECCION}`)];
     }
-    return avanzar(ctx, nuevo);
+    return avanzar(ctx, nuevo, m);
   }
 
   /** Pide a la IA actualizar el borrador con la respuesta (texto o audio). null si falla. */
-  async function conIA(ctx: Ctx, b: Borrador): Promise<Borrador | null> {
+  async function conIA(ctx: Ctx, b: Borrador, m: Modo): Promise<Borrador | null> {
     try {
       const media = ctx.msg.kind === 'audio' || ctx.msg.kind === 'image' ? await descargar(ctx.msg) : undefined;
       if (media) await ctx.avisar(texto('Escuchando… 🎧'));
-      const p = ctx.state === 'gane.pregunta' ? pendiente(b) : null;
+      const p = ctx.state.endsWith('.pregunta') ? faltaPara(m, b) : null;
       const e = await deps.extractor!.extract({
-        modo: 'trabajo_terminado',
+        modo: modoIA(m),
         etapa: p ? 'captura' : 'correccion',
         campoPendiente: p?.campo ?? null,
         preguntaAnterior: p?.pregunta ?? null,
         texto: ctx.msg.text?.trim() || undefined,
         media,
-        borrador: aExtraccion(b),
+        borrador: aExtraccion(b, modoIA(m)),
       });
       return unir(b, desdeExtraccion(e));
     } catch {
@@ -296,19 +350,29 @@ export function createBot(deps: BotDeps) {
   }
 
   /** Pregunta lo que falta o, si está completo, muestra el resumen para confirmar. */
-  function avanzar(ctx: Ctx, b: Borrador, antes?: string): BotReply[] {
+  function avanzar(ctx: Ctx, b: Borrador, m: Modo, antes?: string): BotReply[] {
     const out: BotReply[] = antes ? [texto(antes)] : [];
-    const p = pendiente(b);
+    const p = faltaPara(m, b);
     if (p) {
-      repo.setSession(ctx.msg.from, 'gane.pregunta', { b, campo: p.campo });
+      // Cotizar: antes de pedir las horas, sugerirlas con trabajos propios parecidos.
+      if (m === 'cot' && p.campo === 'minutos' && !ctx.data.sinSugerencia && b.producto && b.cantidad) {
+        const s = sugerirMinutos(repo.listJobs(ctx.msg.from, 50), b.producto, b.cantidad);
+        if (s) {
+          repo.setSession(ctx.msg.from, 'cot.pregunta', { b, campo: 'minutos', sugeridoMin: s.minutos });
+          out.push(T.preguntaSugerencia(s, b.cantidad));
+          return out;
+        }
+      }
+      repo.setSession(ctx.msg.from, `${m}.pregunta`, { b, campo: p.campo });
       out.push(texto(p.pregunta));
       return out;
     }
-    repo.setSession(ctx.msg.from, 'gane.confirmar', { b });
-    out.push(T.botonesConfirmar(T.resumen(b)));
+    repo.setSession(ctx.msg.from, `${m}.confirmar`, { b });
+    out.push(T.botonesConfirmar(T.resumen(b, m), m));
     return out;
   }
 
+  // ───────────── ¿Cuánto gané? ─────────────
   function finalizarGane(ctx: Ctx, user: Usuario, b: Borrador): BotReply[] {
     const tarifa = user.tarifaHoraCOP!;
     try {
@@ -348,6 +412,139 @@ export function createBot(deps: BotDeps) {
     }
   }
 
+  // ───────────── Cotizar ─────────────
+  function finalizarCot(ctx: Ctx, user: Usuario, b: Borrador): BotReply[] {
+    const C = gastosPropios(b);
+    try {
+      const rango = calcularRango({
+        gastosCOP: C,
+        minutos: b.minutos!,
+        tarifaHoraCOP: user.tarifaHoraCOP!,
+        recargoPct: user.recargoPct,
+        margenRegateoPct: user.margenRegateoPct,
+      });
+      const qid = repo.saveQuote(ctx.msg.from, {
+        producto: b.producto!,
+        cantidad: b.cantidad ?? 1,
+        minutosEstimados: b.minutos!,
+        gastosCOP: C,
+        tarifaHoraCOP: user.tarifaHoraCOP!,
+        recargoPct: user.recargoPct,
+        margenRegateoPct: user.margenRegateoPct,
+        pisoCOP: rango.mostrar.pisoCOP,
+        recomendadoCOP: rango.mostrar.recomendadoCOP,
+        abrirCOP: rango.mostrar.abrirCOP,
+        gastos: b.gastos
+          .filter((g) => !g.aportadoPorCliente)
+          .map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importeCOP ?? 0 })),
+      });
+      repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+      const out: BotReply[] = [
+        texto(
+          T.rangoTexto({
+            producto: b.producto!,
+            cantidad: b.cantidad ?? 1,
+            minutos: b.minutos!,
+            gastosCOP: C,
+            tarifaHoraCOP: user.tarifaHoraCOP!,
+            recargoPct: user.recargoPct,
+            margenRegateoPct: user.margenRegateoPct,
+            rango,
+          }),
+        ),
+      ];
+      // Si en el relato ya venía una oferta del cliente, se evalúa de una vez.
+      if (b.ofertaCOP) return [...out, ...evaluarYResponder(ctx, qid, b.ofertaCOP)];
+      return [...out, T.BOTONES_COT];
+    } catch (e) {
+      if (e instanceof EntradaInvalida || e instanceof RangeError) {
+        repo.setSession(ctx.msg.from, 'cot.corregir', { b });
+        return [texto(`Hay un dato que no cuadra (${e.message}). ${T.PEDIR_CORRECCION}`)];
+      }
+      throw e;
+    }
+  }
+
+  function recibirPlazo(ctx: Ctx, user: Usuario): BotReply[] {
+    const qid = ctx.data.qid as number;
+    const t = (ctx.msg.text ?? '').trim();
+    if (!t) return [texto(T.PEDIR_PLAZO)];
+    const plazo = esNada(t) || /no se|a convenir|todavia no/.test(normalizar(t)) ? 'a convenir' : t.slice(0, 60);
+    repo.updateQuote(ctx.msg.from, qid, { plazo });
+    return mensajeParaCliente(ctx, user, qid);
+  }
+
+  function mensajeParaCliente(ctx: Ctx, user: Usuario, qid: number): BotReply[] {
+    const q = repo.getQuote(ctx.msg.from, qid);
+    if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
+    repo.updateQuote(ctx.msg.from, qid, { estado: 'enviada', precioFinalCOP: q.abrirCOP });
+    repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+    return [
+      texto(T.mensajeCliente({ artesana: user.nombre!, producto: q.producto, cantidad: q.cantidad, precioCOP: q.abrirCOP, plazo: q.plazo ?? 'a convenir' })),
+      {
+        type: 'buttons',
+        body: T.INSTRUCCION_REENVIO,
+        buttons: [
+          { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
+          { id: 'menu.inicio', title: '🏠 Menú' },
+        ],
+      },
+    ];
+  }
+
+  async function recibirOferta(ctx: Ctx, user: Usuario): Promise<BotReply[]> {
+    const qid = ctx.data.qid as number;
+    let oferta: number | null = ctx.msg.kind === 'text' ? parseCOP(ctx.msg.text ?? '') : null;
+
+    if (oferta === null && ctx.msg.kind !== 'text' && usaIA(user)) {
+      const q = repo.getQuote(ctx.msg.from, qid);
+      try {
+        const media = await descargar(ctx.msg);
+        const e = await deps.extractor!.extract({
+          modo: 'cotizacion',
+          etapa: 'negociacion',
+          campoPendiente: 'ofertaCOP',
+          preguntaAnterior: T.PEDIR_OFERTA,
+          media,
+          texto: ctx.msg.text?.trim() || undefined,
+          borrador: q
+            ? { ...aExtraccion({ ...borradorVacio(), producto: q.producto, cantidad: q.cantidad, minutos: q.minutosEstimados }, 'cotizacion') }
+            : null,
+        });
+        oferta = e.ofertaCOP;
+      } catch {
+        /* se pide por escrito abajo */
+      }
+    }
+
+    if (oferta === null) {
+      if (ctx.state === 'cot.listo') return irAlMenu(ctx); // texto suelto después de cotizar: vuelve al menú
+      return [texto(`${T.NO_ENTENDI}\n\n${T.PEDIR_OFERTA}`)];
+    }
+    return evaluarYResponder(ctx, qid, oferta);
+  }
+
+  function evaluarYResponder(ctx: Ctx, qid: number, ofertaCOP: number): BotReply[] {
+    const q = repo.getQuote(ctx.msg.from, qid);
+    if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
+    const rango = calcularRango({
+      gastosCOP: q.gastosCOP,
+      minutos: q.minutosEstimados,
+      tarifaHoraCOP: q.tarifaHoraCOP,
+      recargoPct: q.recargoPct,
+      margenRegateoPct: q.margenRegateoPct,
+    });
+    const ev = evaluarOferta({ ofertaCOP, gastosCOP: q.gastosCOP, minutos: q.minutosEstimados, tarifaHoraCOP: q.tarifaHoraCOP, rango });
+    const contra = Math.max(redondearPrecio((ofertaCOP + rango.recomendadoCOP) / 2), ofertaCOP);
+    repo.updateQuote(ctx.msg.from, qid, { estado: 'negociando' });
+    repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+    return [
+      texto(T.evaluacion({ ofertaCOP, ev, rango, gastosCOP: q.gastosCOP, minutosEstimados: q.minutosEstimados })),
+      texto(T.contrapropuesta({ franja: ev.franja, ofertaCOP, producto: q.producto, contraCOP: contra, recomendadoCOP: rango.mostrar.recomendadoCOP })),
+      T.BOTONES_DESPUES_OFERTA,
+    ];
+  }
+
   // ───────────── Mis trabajos ─────────────
   function misTrabajos(ctx: Ctx): BotReply[] {
     const trabajos = repo.listJobs(ctx.msg.from, 10);
@@ -377,6 +574,30 @@ export function createBot(deps: BotDeps) {
       ),
       T.MENU,
     ];
+  }
+
+  /** Carga 3 trabajos FICTICIOS rotulados como ilustrativos, para mostrar la sugerencia de horas. */
+  function cargarEjemplos(ctx: Ctx, user: Usuario): BotReply[] {
+    for (const e of EJEMPLOS) {
+      const r = calcularTrabajo({ pagoCOP: 150_000, gastosCOP: 30_000, minutos: e.minutos, tarifaHoraCOP: user.tarifaHoraCOP! });
+      repo.saveJob(ctx.msg.from, {
+        producto: e.producto,
+        cantidad: 1,
+        minutos: e.minutos,
+        pagoCOP: 150_000,
+        gastosCOP: 30_000,
+        tarifaHoraCOP: user.tarifaHoraCOP!,
+        remuneracionHoraCOP: r.remuneracionHoraCOP,
+        cumplimientoPct: r.cumplimientoPct,
+        estado: r.estado,
+        ilustrativo: true,
+        gastos: [{ nombre: 'Hilos y tela', categoria: 'material', importeCOP: 30_000 }],
+      });
+    }
+    return irAlMenu(
+      ctx,
+      'Cargué 3 trabajos de *ejemplo ilustrativo* (ficticios): blusas calado de 10, 12 y 11 horas. Aparecen marcados «(Ej.)» en Mis trabajos.',
+    );
   }
 
   // ───────────── Configuración ─────────────

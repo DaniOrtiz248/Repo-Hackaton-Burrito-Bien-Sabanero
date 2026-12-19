@@ -1,7 +1,9 @@
 // Textos del bot en español colombiano. Frases cortas, claras y con estados en texto (no solo emojis).
 import type { BotReply } from '../types.js';
 import type { CalcResult } from '../engine/calc.js';
-import { cop, duracion, pct } from '../engine/format.js';
+import type { EvaluacionOferta, Rango } from '../engine/range.js';
+import type { Sugerencia } from '../engine/similarity.js';
+import { cop, duracion, horas, pct } from '../engine/format.js';
 import { gastosPropios, type Borrador } from './borrador.js';
 
 export const LEMA = '_Cada puntada cuenta. Cada hora vale._';
@@ -67,22 +69,24 @@ export const NO_ENTENDI = 'No te entendí bien 🙈';
 
 export const SIN_IA_AUDIO = 'En modo sin IA no puedo escuchar audios ni ver fotos 🙏 ¿Me lo escribes?';
 
-export function botonesConfirmar(body: string): BotReply {
+export type Modo = 'gane' | 'cot';
+
+export function botonesConfirmar(body: string, m: Modo = 'gane'): BotReply {
   return {
     type: 'buttons',
     body,
     buttons: [
-      { id: 'gane.ok', title: '✅ Está bien' },
-      { id: 'gane.corregir', title: '✏️ Corregir' },
-      { id: 'gane.cancelar', title: '❌ Cancelar' },
+      { id: `${m}.ok`, title: m === 'cot' ? '✅ Calcular rango' : '✅ Está bien' },
+      { id: `${m}.corregir`, title: '✏️ Corregir' },
+      { id: `${m}.cancelar`, title: '❌ Cancelar' },
     ],
   };
 }
 
-export function resumen(b: Borrador): string {
-  const l: string[] = ['Esto entendí 👇', ''];
+export function resumen(b: Borrador, m: Modo = 'gane'): string {
+  const l: string[] = [m === 'cot' ? 'Este es el encargo 👇' : 'Esto entendí 👇', ''];
   l.push(`🧵 *Producto:* ${b.producto}${b.cantidad && b.cantidad > 1 ? ` (${b.cantidad} piezas)` : ''}`);
-  l.push(`⏱️ *Tiempo:* ${b.minutos ? duracion(b.minutos) : 'falta'}`);
+  l.push(`⏱️ *${m === 'cot' ? 'Tiempo estimado' : 'Tiempo'}:* ${b.minutos ? duracion(b.minutos) : 'falta'}`);
   if (b.gastos.length === 0) l.push('🛒 *Gastos:* ninguno');
   else {
     l.push('🛒 *Gastos:*');
@@ -92,7 +96,8 @@ export function resumen(b: Borrador): string {
     }
     if (b.gastos.some((g) => !g.aportadoPorCliente)) l.push(`   Total tus gastos: ${cop(gastosPropios(b))}`);
   }
-  l.push(`💵 *Te pagaron:* ${b.pagoCOP === null ? 'falta' : cop(b.pagoCOP)}`);
+  if (m === 'gane') l.push(`💵 *Te pagaron:* ${b.pagoCOP === null ? 'falta' : cop(b.pagoCOP)}`);
+  else if (b.ofertaCOP) l.push(`🤝 *El cliente ofrece:* ${cop(b.ofertaCOP)}`);
 
   const v = b.visual;
   if (v && (v.tecnica || v.complejidad || v.colores)) {
@@ -105,7 +110,7 @@ export function resumen(b: Borrador): string {
     l.push('', `📷 En la foto veo: ${partes.join(', ')}. Confírmalo, es solo una sugerencia.`);
   }
   if (b.contradicciones.length) l.push('', `⚠️ Revisa: ${b.contradicciones.join('; ')}`);
-  l.push('', '¿Está bien?');
+  l.push('', m === 'cot' ? '¿Calculo tu rango de precio?' : '¿Está bien?');
   return l.join('\n');
 }
 
@@ -149,6 +154,138 @@ export const DESPUES_DE_RESULTADO: BotReply = {
   buttons: [
     { id: 'menu.gane', title: '💰 Registrar otro' },
     { id: 'menu.cotizar', title: '🧾 Cotizar' },
+    { id: 'menu.inicio', title: '🏠 Menú' },
+  ],
+};
+
+// ───────────── Cotizar ─────────────
+
+export const PEDIR_ENCARGO =
+  'Cuéntame del encargo por audio 🎤, texto o foto 📷: *qué es, cuántas piezas, qué materiales pones tú y cuánto te cuestan*. Si ya sabes cuántas horas te tomará, dímelo también.\n\nEjemplo: «Me encargaron una blusa, la tela la pone la clienta. Yo pongo hilos por 20 mil. Me demoro unas 11 horas».';
+
+export function preguntaSugerencia(s: Sugerencia, cantidad: number): BotReply {
+  const refs = s.referencias
+    .map((r) => `   • ${r.producto}${r.ilustrativo ? ' (ejemplo ilustrativo)' : ''} · ${r.fecha}: ${duracion(r.minutosPorUnidad)} por pieza`)
+    .join('\n');
+  const rango =
+    s.minPorUnidad === s.maxPorUnidad
+      ? duracion(s.minPorUnidad)
+      : `entre ${duracion(s.minPorUnidad)} y ${duracion(s.maxPorUnidad)}`;
+  return {
+    type: 'buttons',
+    body: `En trabajos tuyos parecidos te demoraste ${rango} por pieza:\n${refs}\n\nPara ${cantidad > 1 ? `${cantidad} piezas` : 'este encargo'} serían unas *${duracion(s.minutos)}*. ¿Uso ese tiempo?`,
+    buttons: [
+      { id: 'cot.usar_sugerido', title: `✅ Usar ${duracion(s.minutos)}` },
+      { id: 'cot.otro_tiempo', title: '✏️ Otro tiempo' },
+    ],
+  };
+}
+
+export function rangoTexto(params: {
+  producto: string;
+  cantidad: number;
+  minutos: number;
+  gastosCOP: number;
+  tarifaHoraCOP: number;
+  recargoPct: number;
+  margenRegateoPct: number;
+  rango: Rango;
+}): string {
+  const r = params.rango.mostrar;
+  return [
+    `Tu rango para *${params.producto}*${params.cantidad > 1 ? ` (${params.cantidad} piezas)` : ''} 👇`,
+    `⏱️ ${duracion(params.minutos)} · tus gastos ${cop(params.gastosCOP)} · tu meta ${cop(params.tarifaHoraCOP)}/h`,
+    '',
+    `🔻 *No bajes de:* ${cop(r.pisoCOP)}`,
+    '   (cubre tus gastos y tus horas)',
+    `✅ *Precio recomendado:* ${cop(r.recomendadoCOP)}${params.recargoPct ? ` (+${params.recargoPct} % de recargo)` : ''}`,
+    `🗣️ *Para abrir la conversación:* ${cop(r.abrirCOP)}${params.margenRegateoPct ? ` (+${params.margenRegateoPct} % para regatear)` : ''}`,
+    '',
+    `Tienes hasta *${cop(r.margenNegociacionCOP)}* para rebajar sin perder.`,
+    '_Esto es solo para ti. Al cliente le mando únicamente el precio._',
+  ].join('\n');
+}
+
+export const BOTONES_COT: BotReply = {
+  type: 'buttons',
+  body: '¿Qué hacemos?',
+  buttons: [
+    { id: 'cot.cliente', title: '📤 Para el cliente' },
+    { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
+    { id: 'menu.inicio', title: '🏠 Menú' },
+  ],
+};
+
+export const PEDIR_PLAZO =
+  '¿Para cuándo lo puedes entregar? Por ejemplo: «en 8 días» o «el 24 de diciembre». Si todavía no sabes, escribe «a convenir».';
+
+export function mensajeCliente(p: { artesana: string; producto: string; cantidad: number; precioCOP: number; plazo: string }): string {
+  return [
+    `🧵 *Cotización · ${p.artesana}*`,
+    '',
+    `*${p.producto}*${p.cantidad > 1 ? ` × ${p.cantidad} piezas` : ''}`,
+    'Bordado a mano.',
+    '',
+    `💵 *Valor total:* ${cop(p.precioCOP)}`,
+    `📅 *Entrega:* ${p.plazo}`,
+    '',
+    'Precio válido por 8 días. El anticipo y la forma de pago los acordamos al confirmar.',
+    '',
+    LEMA,
+  ].join('\n');
+}
+
+export const INSTRUCCION_REENVIO =
+  '☝️ Mantén presionado el mensaje de arriba y toca *Reenviar* para mandárselo a tu cliente. Si quieres cambiar algo, cópialo y edítalo antes de enviarlo. Yo no le escribo a nadie por ti.';
+
+export const PEDIR_OFERTA = '¿Cuánto te ofrece el cliente por todo el encargo? Escríbelo o dímelo en audio.';
+
+export function evaluacion(p: {
+  ofertaCOP: number;
+  ev: EvaluacionOferta;
+  rango: Rango;
+  gastosCOP: number;
+  minutosEstimados: number;
+}): string {
+  const { ofertaCOP, ev, rango } = p;
+  const porHora = `Con ${cop(ofertaCOP)} te quedarían *${cop(Math.max(ev.remuneracionHoraCOP, 0))} por hora*.`;
+  switch (ev.franja) {
+    case 'buen_trato':
+      return `✅ *Buen trato.* ${cop(ofertaCOP)} cubre tu precio recomendado (${cop(rango.mostrar.recomendadoCOP)}).\n${porHora}`;
+    case 'aceptable':
+      return `🟡 *Aceptable.* Cubre tu meta, pero está por debajo del recomendado (${cop(rango.mostrar.recomendadoCOP)}).\n${porHora}\nPuedes aceptarlo o pedir un poco más.`;
+    case 'no_alcanza_meta':
+      return [
+        `🔻 *No alcanza tu meta.* Te faltan ${cop(ev.faltanteCOP)} para llegar a lo mínimo (${cop(rango.mostrar.pisoCOP)}).`,
+        porHora,
+        `Por ese valor puedes trabajar *máximo ${horas(ev.horasMaximas)} horas* (tú calculaste ${duracion(p.minutosEstimados)}).`,
+        '',
+        'Ideas para ajustar el encargo: menos relleno, menos colores o un diseño más pequeño. O haz una contrapropuesta.',
+      ].join('\n');
+    case 'no_cubre_gastos':
+      return `⛔ *No cubre ni tus gastos* (${cop(p.gastosCOP)}). Con esa oferta perderías plata.\nTe recomiendo no aceptarla así.`;
+  }
+}
+
+export function contrapropuesta(p: { franja: EvaluacionOferta['franja']; ofertaCOP: number; producto: string; contraCOP: number; recomendadoCOP: number }): string {
+  switch (p.franja) {
+    case 'buen_trato':
+      return `Hola, ¡listo! Quedamos en ${cop(p.ofertaCOP)} por ${p.producto.toLowerCase()}. Te aviso cuando empiece. 🧵`;
+    case 'aceptable':
+      return `Hola, gracias por la propuesta. ¿Lo dejamos en ${cop(p.contraCOP)}? Así incluye todos los detalles del diseño. 🧵`;
+    case 'no_alcanza_meta':
+      return `Hola, gracias por la propuesta. Por ${cop(p.ofertaCOP)} te puedo hacer un diseño más sencillo (menos relleno o menos colores). Si mantenemos el diseño completo, te lo dejo en ${cop(p.recomendadoCOP)}. 🧵`;
+    case 'no_cubre_gastos':
+      return `Hola, gracias por escribirme. Con ${cop(p.ofertaCOP)} no me alcanza ni para los materiales. Para hacerlo como lo quieres, el valor es ${cop(p.recomendadoCOP)}. 🧵`;
+  }
+}
+
+export const BOTONES_DESPUES_OFERTA: BotReply = {
+  type: 'buttons',
+  body: 'Mensaje listo para reenviar ☝️ (puedes editarlo). ¿Algo más?',
+  buttons: [
+    { id: 'cot.oferta', title: '🤝 Otra oferta' },
+    { id: 'cot.cliente', title: '📤 Cotización' },
     { id: 'menu.inicio', title: '🏠 Menú' },
   ],
 };

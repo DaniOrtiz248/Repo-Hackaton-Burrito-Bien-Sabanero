@@ -396,3 +396,145 @@ describe('persistencia, historial y comandos', () => {
     expect((await c.di('hola')).todo).toContain('consent.si');
   });
 });
+
+// ───────────── Cotizar ─────────────
+
+const CASO_B = extraccion({
+  modo: 'cotizacion',
+  producto: 'Blusa',
+  cantidad: 1,
+  esLote: false,
+  minutos: 660,
+  gastos: [
+    { nombre: 'Tela', categoria: 'material', importeCOP: null, consumido: null, aportadoPorCliente: true },
+    { nombre: 'Hilos', categoria: 'material', importeCOP: 20_000, consumido: 'total', aportadoPorCliente: false },
+  ],
+});
+
+async function cotizarCasoB(oferta?: number) {
+  const ia = iaFalsa(oferta ? { ...CASO_B, ofertaCOP: oferta } : CASO_B);
+  const c = conversacion({ extractor: ia });
+  await c.registrarse(true); // tarifa $10.000/h, recargo 10 %, margen 15 % por defecto
+  await c.toca('menu.cotizar');
+  const resumen = await c.di('Me encargaron una blusa, la tela la pone la clienta, yo pongo hilos por 20 mil, unas 11 horas');
+  return { c, ia, resumen };
+}
+
+describe('Cotizar — caso B', () => {
+  it('resumen con tela del cliente y rango piso / recomendado / abrir', async () => {
+    const { c, ia, resumen } = await cotizarCasoB();
+    expect(ia.llamadas[0]).toMatchObject({ modo: 'cotizacion', etapa: 'captura' });
+    expect(resumen.todo).toContain('Tela: lo puso el cliente');
+    expect(resumen.todo).toContain('Tiempo estimado:* 11 h');
+    expect(resumen.todo).not.toContain('Te pagaron');
+    expect(resumen.todo).toContain('cot.ok');
+
+    const r = await c.toca('cot.ok');
+    expect(r.todo).toContain('*No bajes de:* $130.000');
+    expect(r.todo).toContain('*Precio recomendado:* $143.000 (+10 % de recargo)');
+    expect(r.todo).toContain('*Para abrir la conversación:* $165.000 (+15 % para regatear)');
+    expect(r.todo).toContain('Tienes hasta *$35.000* para rebajar sin perder');
+    expect(r.todo).toContain('cot.cliente');
+  });
+
+  it('mensaje para el cliente: pide plazo, muestra solo el precio y oculta costos internos', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    expect((await c.toca('cot.cliente')).todo).toContain('¿Para cuándo lo puedes entregar?');
+    const r = await c.di('en 8 días');
+    const mensaje = r.replies[0]!.type === 'text' ? r.replies[0]!.body : '';
+    expect(mensaje).toContain('Cotización · Ligia');
+    expect(mensaje).toContain('*Valor total:* $165.000');
+    expect(mensaje).toContain('*Entrega:* en 8 días');
+    for (const interno of ['130.000', '143.000', '20.000', '10.000', 'No bajes', 'recargo', 'regatear', 'meta'])
+      expect(mensaje).not.toContain(interno);
+    expect(r.todo).toContain('Reenviar');
+    expect(r.todo).toContain('Yo no le escribo a nadie por ti');
+  });
+
+  it("contraoferta de $100.000 (caso B'): no alcanza, $7.273/h, faltan $30.000, máximo 8 h", async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    expect((await c.toca('cot.oferta')).todo).toContain('¿Cuánto te ofrece el cliente');
+    const r = await c.di('100 mil');
+    expect(r.todo).toContain('No alcanza tu meta');
+    expect(r.todo).toContain('Te faltan $30.000');
+    expect(r.todo).toContain('*$7.273 por hora*');
+    expect(r.todo).toContain('*máximo 8 horas* (tú calculaste 11 h)');
+    expect(r.todo).toContain('te lo dejo en $143.000');
+  });
+
+  it('franjas: buen trato, aceptable (con contrapropuesta intermedia) y no cubre gastos', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    await c.toca('cot.oferta');
+    expect((await c.di('150 mil')).todo).toContain('Buen trato');
+    await c.toca('cot.oferta');
+    const aceptable = await c.di('135 mil');
+    expect(aceptable.todo).toContain('Aceptable');
+    expect(aceptable.todo).toContain('¿Lo dejamos en $139.000?');
+    await c.toca('cot.oferta');
+    expect((await c.di('15 mil')).todo).toContain('No cubre ni tus gastos');
+  });
+
+  it('si el relato ya trae la oferta del cliente, se evalúa apenas se calcula el rango', async () => {
+    const { c, resumen } = await cotizarCasoB(100_000);
+    expect(resumen.todo).toContain('El cliente ofrece:* $100.000');
+    const r = await c.toca('cot.ok');
+    expect(r.todo).toContain('*No bajes de:* $130.000');
+    expect(r.todo).toContain('máximo 8 horas');
+  });
+
+  it('la cotización queda guardada con su rango', async () => {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    const qid = c.repo.getSession(NUM)!.data.qid as number;
+    expect(c.repo.getQuote(NUM, qid)).toMatchObject({ producto: 'Blusa', minutosEstimados: 660, gastosCOP: 20_000, pisoCOP: 130_000, recomendadoCOP: 143_000, abrirCOP: 165_000 });
+  });
+
+  it('sin IA: cotización paso a paso', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    expect((await c.toca('menu.cotizar')).todo).toContain('¿Qué te encargaron?');
+    await c.di('Blusa');
+    expect((await c.di('1')).todo).toContain('materiales o gastos pones tú');
+    expect((await c.di('hilos 20 mil')).todo).toContain('¿Cuántas horas crees');
+    expect((await c.di('11 horas')).todo).toContain('cot.ok');
+    expect((await c.toca('cot.ok')).todo).toContain('$165.000');
+  });
+});
+
+describe('Sugerencia de horas con trabajos propios', () => {
+  it('con ejemplos ilustrativos de 10, 12 y 11 h sugiere 11 h, muestra procedencia y deja corregir', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    expect((await c.di('cargar ejemplos')).todo).toContain('ejemplo ilustrativo');
+    await c.toca('menu.cotizar');
+    await c.di('Blusas bordadas');
+    await c.di('1');
+    const s = await c.di('hilos 20 mil');
+    expect(s.todo).toContain('entre 10 h y 12 h por pieza');
+    expect(s.todo).toContain('Blusa calado (ejemplo ilustrativo)');
+    expect(s.todo).toContain('unas *11 h*');
+    expect((await c.toca('cot.usar_sugerido')).todo).toContain('Tiempo estimado:* 11 h');
+  });
+
+  it('«Otro tiempo» pregunta las horas y acepta la cifra de la artesana', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    await c.di('cargar ejemplos');
+    await c.toca('menu.cotizar');
+    await c.di('Blusa');
+    await c.di('2');
+    expect((await c.di('nada')).todo).toContain('Para 2 piezas serían unas *22 h*');
+    expect((await c.toca('cot.otro_tiempo')).todo).toContain('¿Cuántas horas crees');
+    expect((await c.di('20 horas')).todo).toContain('Tiempo estimado:* 20 h');
+  });
+
+  it('sin trabajos parecidos pide la estimación directamente', async () => {
+    const { sugerirMinutos } = await import('../src/engine/similarity.js');
+    expect(sugerirMinutos([], 'Mantel', 1)).toBeNull();
+    expect(sugerirMinutos([{ producto: 'Blusa', fecha: 'x', cantidad: 1, minutos: 600 }], 'Mantel', 1)).toBeNull();
+    expect(sugerirMinutos([{ producto: 'Blusa', fecha: 'x', cantidad: 3, minutos: 720 }], 'blusas', 2)?.minutos).toBe(480);
+  });
+});

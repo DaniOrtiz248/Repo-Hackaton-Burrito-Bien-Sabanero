@@ -34,6 +34,46 @@ export type TrabajoNuevo = {
 
 export type Trabajo = Omit<TrabajoNuevo, 'gastos'> & { id: number; fecha: string; gastos: GastoGuardado[] };
 
+export type CotizacionNueva = {
+  producto: string;
+  cantidad: number;
+  minutosEstimados: number;
+  gastosCOP: number;
+  tarifaHoraCOP: number;
+  recargoPct: number;
+  margenRegateoPct: number;
+  pisoCOP: number;
+  recomendadoCOP: number;
+  abrirCOP: number;
+  gastos: GastoGuardado[];
+};
+
+export type Cotizacion = CotizacionNueva & {
+  id: number;
+  fecha: string;
+  plazo: string | null;
+  precioFinalCOP: number | null;
+  estado: string;
+};
+
+type FilaCotizacion = {
+  id: number;
+  fecha: string;
+  producto: string;
+  cantidad: number;
+  minutos_estimados: number;
+  gastos_cop: number;
+  tarifa_hora_cop: number;
+  recargo_pct: number;
+  margen_regateo_pct: number;
+  piso_cop: number;
+  recomendado_cop: number;
+  abrir_cop: number;
+  precio_final_cop: number | null;
+  plazo: string | null;
+  estado: string;
+};
+
 type FilaUsuario = {
   phone: string;
   nombre: string | null;
@@ -80,6 +120,17 @@ export function createRepo(db: DB) {
     insertExpense: db.prepare('INSERT INTO expenses (job_id, nombre, categoria, importe_cop) VALUES (?, ?, ?, ?)'),
     listJobs: db.prepare<[string, number], FilaTrabajo>('SELECT * FROM jobs WHERE phone = ? ORDER BY id DESC LIMIT ?'),
     getJob: db.prepare<[string, number], FilaTrabajo>('SELECT * FROM jobs WHERE phone = ? AND id = ?'),
+    insertQuote: db.prepare(
+      `INSERT INTO quotes (phone, producto, cantidad, minutos_estimados, gastos_cop, tarifa_hora_cop, recargo_pct,
+         margen_regateo_pct, piso_cop, recomendado_cop, abrir_cop)
+       VALUES (@phone, @producto, @cantidad, @minutosEstimados, @gastosCOP, @tarifaHoraCOP, @recargoPct,
+         @margenRegateoPct, @pisoCOP, @recomendadoCOP, @abrirCOP)`,
+    ),
+    insertQuoteExpense: db.prepare('INSERT INTO expenses (quote_id, nombre, categoria, importe_cop) VALUES (?, ?, ?, ?)'),
+    getQuote: db.prepare<[string, number], FilaCotizacion>('SELECT * FROM quotes WHERE phone = ? AND id = ?'),
+    quoteExpenses: db.prepare<[number], { nombre: string; categoria: string; importe_cop: number }>(
+      'SELECT nombre, categoria, importe_cop FROM expenses WHERE quote_id = ? ORDER BY id',
+    ),
     expensesOf: db.prepare<[number], { nombre: string; categoria: string; importe_cop: number }>(
       'SELECT nombre, categoria, importe_cop FROM expenses WHERE job_id = ? ORDER BY id',
     ),
@@ -170,6 +221,45 @@ export function createRepo(db: DB) {
     getJob(phone: string, id: number): Trabajo | null {
       const f = q.getJob.get(phone, id);
       return f ? aTrabajo(f) : null;
+    },
+
+    saveQuote(phone: string, c: CotizacionNueva): number {
+      return db.transaction(() => {
+        const { lastInsertRowid } = q.insertQuote.run({ phone, ...c });
+        const id = Number(lastInsertRowid);
+        for (const g of c.gastos) q.insertQuoteExpense.run(id, g.nombre, g.categoria, g.importeCOP);
+        return id;
+      })();
+    },
+
+    getQuote(phone: string, id: number): Cotizacion | null {
+      const f = q.getQuote.get(phone, id);
+      if (!f) return null;
+      return {
+        id: f.id,
+        fecha: f.fecha,
+        producto: f.producto,
+        cantidad: f.cantidad,
+        minutosEstimados: f.minutos_estimados,
+        gastosCOP: f.gastos_cop,
+        tarifaHoraCOP: f.tarifa_hora_cop,
+        recargoPct: f.recargo_pct,
+        margenRegateoPct: f.margen_regateo_pct,
+        pisoCOP: f.piso_cop,
+        recomendadoCOP: f.recomendado_cop,
+        abrirCOP: f.abrir_cop,
+        precioFinalCOP: f.precio_final_cop,
+        plazo: f.plazo,
+        estado: f.estado,
+        gastos: q.quoteExpenses.all(f.id).map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importe_cop })),
+      };
+    },
+
+    updateQuote(phone: string, id: number, patch: { plazo?: string; estado?: string; precioFinalCOP?: number }): void {
+      if (patch.plazo !== undefined) db.prepare('UPDATE quotes SET plazo = ? WHERE phone = ? AND id = ?').run(patch.plazo, phone, id);
+      if (patch.estado !== undefined) db.prepare('UPDATE quotes SET estado = ? WHERE phone = ? AND id = ?').run(patch.estado, phone, id);
+      if (patch.precioFinalCOP !== undefined)
+        db.prepare('UPDATE quotes SET precio_final_cop = ? WHERE phone = ? AND id = ?').run(patch.precioFinalCOP, phone, id);
     },
 
     /** Borra todo lo de esta persona (derecho a eliminar sus datos). */
