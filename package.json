@@ -1,0 +1,33 @@
+{
+  "name": "puntada-justa",
+  "version": "0.1.0",
+  "description": "Bot de WhatsApp para que bordadoras de Cartago sepan cuánto ganan por hora y coticen con margen para negociar.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.32.0",
+    "better-sqlite3": "^12.11.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^4.1.12"
+  }
+}
