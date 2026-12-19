@@ -9,7 +9,8 @@ type RequestConRaw = Request & { rawBody?: Buffer };
 export type AppDeps = {
   verifyToken: string;
   appSecret: string;
-  handle: (msg: InboundMessage) => Promise<BotReply[]>;
+  /** avisar envía un mensaje intermedio («Escuchando tu audio…») antes de la respuesta final. */
+  handle: (msg: InboundMessage, avisar: (reply: BotReply) => Promise<unknown>) => Promise<BotReply[]>;
   send: (to: string, reply: BotReply) => Promise<unknown>;
   markRead?: (messageId: string) => Promise<unknown>;
   log?: (evento: string, datos?: Record<string, unknown>) => void;
@@ -48,7 +49,12 @@ export function createApp(deps: AppDeps) {
       res.status(200).type('text/plain').send(challenge);
       return;
     }
-    log('webhook.verificacion_rechazada');
+    log('webhook.verificacion_rechazada', {
+      mode: typeof mode === 'string' ? mode : null,
+      token: typeof token === 'string' ? (token.length ? `largo ${token.length}` : 'vacío') : 'ausente',
+      agente: (req.get('user-agent') ?? '').slice(0, 60),
+      ip: req.get('cf-connecting-ip') ?? req.ip,
+    });
     res.sendStatus(403);
   });
 
@@ -77,7 +83,7 @@ export function createApp(deps: AppDeps) {
     log('mensaje.recibido', { de: enmascarar(msg.from), tipo: msg.kind });
     try {
       deps.markRead?.(msg.id).catch((e) => log('mensaje.marcar_leido_fallo', { error: String(e) }));
-      const respuestas = await deps.handle(msg);
+      const respuestas = await deps.handle(msg, (r) => deps.send(msg.from, r));
       for (const r of respuestas) await deps.send(msg.from, r);
       log('mensaje.respondido', { de: enmascarar(msg.from), respuestas: respuestas.length, ms: Date.now() - inicio });
     } catch (e) {

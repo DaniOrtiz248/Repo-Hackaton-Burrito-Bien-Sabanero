@@ -13,7 +13,8 @@
     "start": "tsx src/server.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "meta:check": "tsx scripts/meta-check.ts"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

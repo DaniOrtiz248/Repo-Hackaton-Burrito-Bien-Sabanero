@@ -6,7 +6,8 @@ loadEnv({ path: ['.env.local', '.env'], quiet: true });
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   WHATSAPP_TOKEN: z.string().min(1, 'Falta WHATSAPP_TOKEN'),
-  WHATSAPP_PHONE_NUMBER_ID: z.string().min(1, 'Falta WHATSAPP_PHONE_NUMBER_ID'),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().min(1, 'Falta WHATSAPP_PHONE_NUMBER_ID (corre npm run meta:check para verlo)'),
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().optional(),
   WHATSAPP_VERIFY_TOKEN: z.string().min(8, 'WHATSAPP_VERIFY_TOKEN debe tener al menos 8 caracteres'),
   WHATSAPP_APP_SECRET: z.string().min(1, 'Falta WHATSAPP_APP_SECRET'),
   GRAPH_API_VERSION: z.string().regex(/^v\d+\.\d+$/, 'GRAPH_API_VERSION debe verse como v23.0').default('v23.0'),

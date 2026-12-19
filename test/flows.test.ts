@@ -1,0 +1,398 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createBot } from '../src/bot/bot.js';
+import { openDb, type DB } from '../src/db/sqlite.js';
+import { createRepo } from '../src/db/repo.js';
+import { ExtractorError, type ExtractInput, type Extractor } from '../src/ai/extractor.js';
+import type { BotReply, Extraction, InboundMessage } from '../src/types.js';
+
+const NUM = '570000000001'; // ficticio
+
+const CASO_A_TEXTO =
+  'Hice una blusa. Me demoré tres días, cuatro horas cada día. Gasté quince mil en hilos, veinticinco mil en tela y cinco mil en transporte. Me pagaron cien mil por todo';
+
+const extraccion = (e: Partial<Extraction>): Extraction => ({
+  modo: 'trabajo_terminado',
+  producto: null,
+  cantidad: null,
+  esLote: null,
+  minutos: null,
+  gastos: [],
+  pagos: [],
+  ofertaCOP: null,
+  sugerenciasVisuales: null,
+  faltantes: [],
+  contradicciones: [],
+  porConfirmar: [],
+  ...e,
+});
+
+const CASO_A = extraccion({
+  producto: 'Blusa',
+  cantidad: 1,
+  esLote: false,
+  minutos: 720,
+  gastos: [
+    { nombre: 'Hilos', categoria: 'material', importeCOP: 15_000, consumido: 'total', aportadoPorCliente: false },
+    { nombre: 'Tela', categoria: 'material', importeCOP: 25_000, consumido: 'total', aportadoPorCliente: false },
+    { nombre: 'Transporte', categoria: 'transporte', importeCOP: 5_000, consumido: null, aportadoPorCliente: false },
+  ],
+  pagos: [{ tipo: 'total', importeCOP: 100_000 }],
+});
+
+/** IA simulada: devuelve las extracciones en orden y registra lo que recibió. */
+function iaFalsa(...respuestas: (Extraction | Error)[]): Extractor & { llamadas: ExtractInput[] } {
+  const llamadas: ExtractInput[] = [];
+  return {
+    llamadas,
+    async extract(input) {
+      llamadas.push(input);
+      const r = respuestas.shift();
+      if (!r) throw new ExtractorError('formato', 'sin más respuestas simuladas');
+      if (r instanceof Error) throw r;
+      return r;
+    },
+  };
+}
+
+function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
+  const db = opts.db ?? openDb(':memory:');
+  const repo = createRepo(db);
+  const avisos: BotReply[] = [];
+  const bot = createBot({
+    repo,
+    extractor: opts.extractor ?? null,
+    descargarMedia: async () => ({ data: Buffer.from('audio-falso'), mimeType: 'audio/ogg; codecs=opus' }),
+  });
+  let n = 0;
+  const enviar = async (m: Omit<InboundMessage, 'id' | 'from'>) => {
+    const r = await bot.handle({ id: `wamid.${++n}`, from: NUM, profileName: 'Ligia', ...m }, async (a) => avisos.push(a));
+    return { replies: r, todo: r.map(cuerpo).join('\n---\n') };
+  };
+  return {
+    db,
+    repo,
+    avisos,
+    di: (text: string) => enviar({ kind: 'text', text }),
+    toca: (replyId: string) => enviar({ kind: 'button', replyId }),
+    audio: () => enviar({ kind: 'audio', media: { id: 'MEDIA', mimeType: 'audio/ogg; codecs=opus' } }),
+    /** Onboarding completo con tarifa $10.000/h y recargo 10 %. */
+    async registrarse(ia: boolean) {
+      await this.di('hola');
+      await this.toca(ia ? 'consent.si' : 'consent.no');
+      await this.di('sí');
+      await this.di('10 lucas');
+      return this.toca('recargo.10');
+    },
+  };
+}
+
+function cuerpo(r: BotReply): string {
+  if (r.type === 'text') return r.body;
+  if (r.type === 'buttons') return `${r.body} [${r.buttons.map((b) => b.id).join(' | ')}]`;
+  return `${r.body} {${r.rows.map((x) => `${x.id}:${x.title}:${x.description}`).join(' | ')}}`;
+}
+
+function esperarResultadoCasoA(todo: string) {
+  expect(todo).toContain('Te quedaron $55.000 para pagar tus horas');
+  expect(todo).toContain('$4.583 por hora');
+  expect(todo).toContain('45,8 %');
+  expect(todo).toContain('Quedaste por debajo de tu meta');
+  expect(todo).toContain('*$165.000*');
+  expect(todo).toContain('(gastos $45.000 + 12 h × $10.000)');
+  expect(todo).toContain('Te faltaron *$65.000*');
+}
+
+describe('onboarding', () => {
+  it('pide consentimiento, nombre, tarifa y recargo; luego muestra el menú', async () => {
+    const c = conversacion();
+    const hola = await c.di('hola');
+    expect(hola.todo).toContain('Puntada Justa');
+    expect(hola.todo).toContain('Gemini');
+    expect(hola.todo).toContain('No guardo tus audios');
+    expect(hola.todo).toContain('consent.si');
+
+    expect((await c.toca('consent.si')).todo).toContain('¿Te llamo *Ligia*?');
+    expect((await c.di('sí')).todo).toContain('por *cada hora*');
+    expect((await c.di('no sé')).todo).toContain('No te entendí');
+    expect((await c.di('10 lucas')).todo).toContain('$10.000 por hora');
+    const fin = await c.toca('recargo.10');
+    expect(fin.todo).toContain('menu.gane');
+    expect(fin.todo).toContain('15 % de margen');
+
+    expect(c.repo.getUser(NUM)).toMatchObject({ nombre: 'Ligia', tarifaHoraCOP: 10_000, recargoPct: 10, consentAI: true });
+  });
+
+  it('«10» a secas se entiende como $10.000', async () => {
+    const c = conversacion();
+    await c.di('hola');
+    await c.toca('consent.no');
+    await c.di('Ligia');
+    expect((await c.di('10')).todo).toContain('$10.000 por hora');
+  });
+});
+
+describe('¿Cuánto gané? — caso A', () => {
+  it('con IA: relato → resumen con cada gasto → confirmar → resultado exacto y guardado', async () => {
+    const ia = iaFalsa(CASO_A);
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+
+    expect((await c.toca('menu.gane')).todo).toContain('por audio');
+    const resumen = await c.di(CASO_A_TEXTO);
+    expect(c.avisos.map(cuerpo)).toContain('Estoy revisando… ⏳');
+    expect(resumen.todo).toContain('Hilos: $15.000');
+    expect(resumen.todo).toContain('Tela: $25.000');
+    expect(resumen.todo).toContain('Transporte: $5.000');
+    expect(resumen.todo).toContain('Total tus gastos: $45.000');
+    expect(resumen.todo).toContain('Te pagaron:* $100.000');
+    expect(resumen.todo).toContain('gane.ok');
+
+    const res = await c.toca('gane.ok');
+    esperarResultadoCasoA(res.todo);
+    expect(c.repo.listJobs(NUM)).toHaveLength(1);
+    expect(c.repo.listJobs(NUM)[0]).toMatchObject({ producto: 'Blusa', minutos: 720, pagoCOP: 100_000, gastosCOP: 45_000 });
+  });
+
+  it('con IA por nota de voz desde el menú', async () => {
+    const ia = iaFalsa(CASO_A);
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    const r = await c.audio();
+    expect(c.avisos.map(cuerpo)).toContain('Escuchando tu audio… 🎧');
+    expect(ia.llamadas[0]?.media?.mimeType).toBe('audio/ogg; codecs=opus');
+    expect(r.todo).toContain('gane.ok');
+    esperarResultadoCasoA((await c.toca('gane.ok')).todo);
+  });
+
+  it('sin IA: el relato escrito se lee localmente y solo pregunta lo que falta', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    const r1 = await c.di(CASO_A_TEXTO);
+    expect(r1.todo).toContain('¿Qué bordaste?');
+    expect((await c.di('Una blusa')).todo).toContain('¿Cuántas piezas');
+    const r3 = await c.di('1');
+    expect(r3.todo).toContain('Hilos: $15.000');
+    expect(r3.todo).toContain('Transporte: $5.000');
+    esperarResultadoCasoA((await c.toca('gane.ok')).todo);
+  });
+
+  it('sin IA: paso a paso desde cero', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    expect((await c.toca('menu.gane')).todo).toContain('¿Qué bordaste?');
+    await c.di('blusa');
+    await c.di('una');
+    expect((await c.di('no me acuerdo')).todo).toContain('No te entendí');
+    expect((await c.di('tres días, cuatro horas cada día')).todo).toContain('¿Qué gastaste');
+    expect((await c.di('hilos 15 mil, tela 25 mil, transporte 5 mil')).todo).toContain('¿Cuánto te pagaron');
+    expect((await c.di('cien mil')).todo).toContain('gane.ok');
+    esperarResultadoCasoA((await c.toca('gane.ok')).todo);
+  });
+
+  it('sin IA, un audio pide escribir', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    expect((await c.audio()).todo).toContain('no puedo escuchar audios');
+  });
+});
+
+describe('casos borde', () => {
+  it('«tres tardes» sin duración: pregunta y combina «4 horas cada tarde» = 12 h', async () => {
+    const ia = iaFalsa(
+      extraccion({
+        ...CASO_A,
+        minutos: null,
+        faltantes: [{ campo: 'minutos', pregunta: '¿Cuántas horas trabajaste cada tarde?' }],
+      }),
+    );
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    const r = await c.di('Hice una blusa en tres tardes. Gasté 15 mil en hilos, 25 en tela y 5 de transporte. Me pagaron cien mil');
+    expect(r.todo).toContain('¿Cuántas horas trabajaste cada tarde?');
+    const r2 = await c.di('4 horas cada tarde');
+    expect(r2.todo).toContain('Tiempo:* 12 h');
+    expect(ia.llamadas).toHaveLength(1); // la respuesta se entendió sin gastar IA
+  });
+
+  it('respuesta por audio a una pregunta: la IA recibe etapa, campo pendiente, pregunta y borrador', async () => {
+    const sinMinutos = extraccion({
+      ...CASO_A,
+      minutos: null,
+      faltantes: [{ campo: 'minutos', pregunta: '¿Cuántas horas trabajaste cada tarde?' }],
+    });
+    const ia = iaFalsa(sinMinutos, { ...CASO_A });
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    await c.di('Hice una blusa en tres tardes');
+    const r = await c.audio();
+    expect(ia.llamadas[1]).toMatchObject({
+      modo: 'trabajo_terminado',
+      etapa: 'captura',
+      campoPendiente: 'minutos',
+      preguntaAnterior: '¿Cuántas horas trabajaste cada tarde?',
+      borrador: { producto: 'Blusa', minutos: null, pagos: [{ tipo: 'total', importeCOP: 100_000 }] },
+    });
+    expect(r.todo).toContain('Tiempo:* 12 h');
+  });
+
+  it('la pregunta redactada por la IA se usa para cualquier campo', async () => {
+    const { campoDesdeIA } = await import('../src/bot/borrador.js');
+    expect(campoDesdeIA('gastos[1].importeCOP')).toBe('gasto:1');
+    expect(campoDesdeIA('pagos')).toBe('pago');
+    expect(campoDesdeIA('minutos')).toBe('minutos');
+    const ia = iaFalsa(
+      extraccion({ ...CASO_A, pagos: [], faltantes: [{ campo: 'pagos', pregunta: '¿Cuánto te pagaron por la blusa?' }] }),
+    );
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    expect((await c.di('relato')).todo).toContain('¿Cuánto te pagaron por la blusa?');
+  });
+
+  it('gasto sin importe (media compra): pregunta cuánto se consumió, no asume cero', async () => {
+    const ia = iaFalsa(
+      extraccion({
+        ...CASO_A,
+        gastos: [{ nombre: 'Tela', categoria: 'material', importeCOP: null, consumido: 'parcial', aportadoPorCliente: false }],
+      }),
+    );
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    expect((await c.di('relato')).todo).toContain('lo que usaste de tela');
+    expect((await c.di('10 mil')).todo).toContain('Tela: $10.000');
+  });
+
+  it('tela aportada por el cliente no cuenta como gasto propio', async () => {
+    const ia = iaFalsa(
+      extraccion({
+        ...CASO_A,
+        gastos: [
+          { nombre: 'Tela', categoria: 'material', importeCOP: null, consumido: null, aportadoPorCliente: true },
+          { nombre: 'Hilos', categoria: 'material', importeCOP: 20_000, consumido: 'total', aportadoPorCliente: false },
+        ],
+      }),
+    );
+    const c = conversacion({ extractor: ia });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    const r = await c.di('relato');
+    expect(r.todo).toContain('Tela: lo puso el cliente');
+    expect(r.todo).toContain('Total tus gastos: $20.000');
+  });
+
+  it('anticipo + saldo sin total se suman una sola vez; con total manda el total', async () => {
+    const { pagoDesde } = await import('../src/bot/borrador.js');
+    expect(pagoDesde([{ tipo: 'anticipo', importeCOP: 30_000 }, { tipo: 'saldo', importeCOP: 70_000 }])).toBe(100_000);
+    expect(pagoDesde([{ tipo: 'total', importeCOP: 100_000 }, { tipo: 'anticipo', importeCOP: 30_000 }])).toBe(100_000);
+    expect(pagoDesde([{ tipo: 'anticipo', importeCOP: 30_000 }, { tipo: 'saldo', importeCOP: null }])).toBeNull();
+  });
+
+  it('corrección en el resumen: «la tela fue 30 mil»', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_A) });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    await c.di(CASO_A_TEXTO);
+    await c.toca('gane.corregir');
+    const r = await c.di('la tela fue 30 mil');
+    expect(r.todo).toContain('Tela: $30.000');
+    expect(r.todo).toContain('Total tus gastos: $50.000');
+  });
+
+  it('pérdida: pago menor que gastos', async () => {
+    const c = conversacion({
+      extractor: iaFalsa(extraccion({ ...CASO_A, pagos: [{ tipo: 'total', importeCOP: 30_000 }] })),
+    });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    await c.di('relato');
+    const r = await c.toca('gane.ok');
+    expect(r.todo).toContain('perdiste $15.000');
+    expect(r.todo).toContain('No alcanzó ni para cubrir los gastos');
+  });
+
+  it('IA sin cuota: avisa y sigue paso a paso con lo que entendió localmente (no se pierde el relato)', async () => {
+    const c = conversacion({ extractor: iaFalsa(new ExtractorError('cuota', '429')) });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    const r = await c.di(CASO_A_TEXTO);
+    expect(r.todo).toContain('mucha demanda');
+    expect(r.todo).toContain('¿Qué bordaste?');
+    await c.di('blusa');
+    const r2 = await c.di('1');
+    expect(r2.todo).toContain('Hilos: $15.000');
+    expect(r2.todo).toContain('Te pagaron:* $100.000');
+  });
+
+  it('audio con IA caída: pide escribirlo y sigue esperando el relato', async () => {
+    const c = conversacion({ extractor: iaFalsa(new ExtractorError('red', 'sin red')) });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    expect((await c.audio()).todo).toContain('no pude escuchar el audio');
+    expect(c.repo.getSession(NUM)?.state).toBe('gane.relato');
+  });
+});
+
+describe('persistencia, historial y comandos', () => {
+  it('la conversación y el historial sobreviven a un reinicio del servidor', async () => {
+    const ruta = join(mkdtempSync(join(tmpdir(), 'puntada-')), 'test.db');
+    const c1 = conversacion({ db: openDb(ruta) });
+    await c1.registrarse(false);
+    await c1.di(CASO_A_TEXTO);
+    c1.db.close();
+
+    const c2 = conversacion({ db: openDb(ruta) }); // «reinicio»
+    expect((await c2.di('Blusa')).todo).toContain('¿Cuántas piezas');
+    await c2.di('1');
+    await c2.toca('gane.ok');
+    c2.db.close();
+
+    const c3 = conversacion({ db: openDb(ruta) });
+    const lista = await c3.toca('menu.trabajos');
+    expect(lista.todo).toContain('Blusa');
+    expect(lista.todo).toContain('$4.583/h');
+  });
+
+  it('historial vacío y detalle de un trabajo', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_A) });
+    await c.registrarse(true);
+    expect((await c.toca('menu.trabajos')).todo).toContain('Todavía no tienes trabajos');
+    await c.toca('menu.gane');
+    await c.di(CASO_A_TEXTO);
+    await c.toca('gane.ok');
+    const id = c.repo.listJobs(NUM)[0]!.id;
+    const det = await c.toca(`job.${id}`);
+    expect(det.todo).toContain('Hilos: $15.000');
+    expect(det.todo).toContain('$4.583 por hora');
+  });
+
+  it('cancelar, menú, ayuda y mi tarifa', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_A) });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    expect((await c.di('cancelar')).todo).toContain('menu.gane');
+    expect(c.repo.getSession(NUM)?.state).toBe('menu');
+    expect((await c.di('ayuda')).todo).toContain('borrar mis datos');
+    await c.di('mi tarifa');
+    expect((await c.di('12 mil')).todo).toContain('$12.000 por hora');
+    expect(c.repo.getUser(NUM)?.tarifaHoraCOP).toBe(12_000);
+  });
+
+  it('borrar mis datos pide confirmación y borra todo', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_A) });
+    await c.registrarse(true);
+    await c.toca('menu.gane');
+    await c.di(CASO_A_TEXTO);
+    await c.toca('gane.ok');
+    expect((await c.di('borrar mis datos')).todo).toContain('No se puede deshacer');
+    await c.toca('borrar.si');
+    expect(c.repo.getUser(NUM)).toBeNull();
+    expect(c.repo.listJobs(NUM)).toHaveLength(0);
+    expect((await c.di('hola')).todo).toContain('consent.si');
+  });
+});
