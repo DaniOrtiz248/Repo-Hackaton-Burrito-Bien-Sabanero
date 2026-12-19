@@ -170,7 +170,15 @@ export function createBot(deps: BotDeps) {
     if (/^(menu|inicio|volver)$/.test(n)) return irAlMenu(ctx);
     if (/^(cancelar|cancela|salir)$/.test(n)) return irAlMenu(ctx, 'Listo, lo dejamos ahí.');
     if (/^(ayuda|help|\?)$/.test(n)) return [texto(T.AYUDA), T.MENU];
-    if (/^(mi tarifa|cambiar tarifa|tarifa)$/.test(n)) {
+    // «quiero cambiar el valor de mi hora a 50000», «mi tarifa es 15 mil»: cambia de una vez.
+    if (/\b(tarifa|valor de (mi|la) hora|cobro por hora|meta por hora|gano por hora|mi hora)\b/.test(n) && /\d|mil|lucas/.test(n)) {
+      const tarifa = leerTarifa(n.replace(/.*\b(a|en|es|por|de)\s+(?=\$?\d|[a-z]+ mil)/, ''));
+      if (tarifa) {
+        repo.updateUser(ctx.msg.from, { tarifaHoraCOP: tarifa });
+        return irAlMenu(ctx, `Listo, ${user.nombre}: tu nueva meta es *${cop(tarifa)} por hora*.`);
+      }
+    }
+    if (/^(mi tarifa|cambiar tarifa|tarifa|cambiar (el )?valor de (mi|la) hora)$/.test(n)) {
       repo.setSession(ctx.msg.from, 'cfg.tarifa');
       return [texto(`Tu meta actual es ${cop(user.tarifaHoraCOP!)} por hora.\n\n${T.PREGUNTA_TARIFA}`)];
     }

@@ -615,3 +615,23 @@ describe('Defender el precio (propuesta de valor)', () => {
     expect(detectarTecnicas('Blusa sencilla')).toEqual([]);
   });
 });
+
+describe('Cambiar la tarifa en una frase', () => {
+  it.each([
+    ['Quiero cambiar el valor de mi hora, a 50000', 50_000],
+    ['mi tarifa es 15 mil', 15_000],
+    ['cambiar tarifa a 12 lucas', 12_000],
+  ])('«%s»', async (frase, esperado) => {
+    const c = conversacion();
+    await c.registrarse(false);
+    const r = await c.di(frase);
+    expect(r.todo).toContain('tu nueva meta');
+    expect(c.repo.getUser(NUM)?.tarifaHoraCOP).toBe(esperado);
+  });
+
+  it('«mi tarifa» sin cifra sigue preguntando', async () => {
+    const c = conversacion();
+    await c.registrarse(false);
+    expect((await c.di('mi tarifa')).todo).toContain('Tu meta actual es $10.000');
+  });
+});

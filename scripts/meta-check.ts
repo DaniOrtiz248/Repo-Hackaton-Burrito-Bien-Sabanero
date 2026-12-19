@@ -28,6 +28,18 @@ if (!waba && !phoneId) fallar('Pon WHATSAPP_BUSINESS_ACCOUNT_ID o WHATSAPP_PHONE
 
 console.log(`Graph API ${version}`);
 
+// Vencimiento del token (los de «API Setup» duran pocas horas; los de usuario del sistema pueden no vencer).
+{
+  const d = (await get(`debug_token?input_token=${encodeURIComponent(token!)}`)).json?.data;
+  if (d?.expires_at === 0) console.log('🔑 Token sin vencimiento');
+  else if (d?.expires_at) {
+    const vence = new Date(d.expires_at * 1000);
+    const min = Math.round((vence.getTime() - Date.now()) / 60_000);
+    const hora = vence.toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: 'numeric', minute: '2-digit' });
+    console.log(`${min < 60 ? '⚠️' : '🔑'} Token vence a las ${hora} (hora Colombia), en ${min} min`);
+  }
+}
+
 if (waba) {
   const r = await get(`${waba}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating`);
   if (r.ok) {
