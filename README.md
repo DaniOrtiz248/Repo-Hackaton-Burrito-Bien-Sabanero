@@ -10,9 +10,17 @@ Proyecto para la **TutAIna Hackathon Cartago** · 19 de diciembre de 2026 · Equ
 
 ## El problema
 
-En los bordados de Cartago es común cobrar **por pieza**, sin reconocer de forma proporcional la complejidad ni las horas invertidas. Así lo documenta el estudio de Artesanías de Colombia sobre los bordados de Cartago (2016)[^1]. Este proyecto parte de esa evidencia; **no hemos validado todavía su vigencia ni su frecuencia actual** con artesanas, y no afirmamos precios de mercado ni remuneraciones legales.
+Un informe de investigación de 2016 sobre el bordado en Cartago[^1] documenta que:
 
-Para una bordadora que trabaja desde la casa y recibe pedidos por WhatsApp, saber si un trabajo «le dio» implica sumar gastos, convertir días en horas y comparar con lo que quería ganar. Casi nadie lo hace, y por eso es difícil negociar cuando el cliente pide rebaja.
+- **Se paga por pieza, no por complejidad.** Las puntadas complejas, aunque se enseñan, no se hacen porque «la norma es que se pague por la pieza, no por su complejidad» (p. 23).
+- **El pago es bajo frente al tiempo.** Se paga entre 5 y 16 dólares por pieza, y cada pieza puede tomar entre 2 días y una semana (p. 23, nota 5). Las bordadoras lo describen como un dinero que contribuye «de forma precaria» a su sostenimiento, y bordan en casa a la par de labores de cuidado (p. 23).
+- **El oficio se volvió sustento** tras la crisis de la economía cafetera de los años 80 (p. 22), en un contexto de precarización y competencia comercial que aleja a las nuevas generaciones (p. 19).
+- **Quien borda es invisible** frente al diseño, y el calado es la técnica más invisible (p. 24).
+- El informe recomienda **construir historias asociadas a las piezas que resignifiquen su valor comercial** y una relación educativa con el cliente (p. 26). Eso es lo que hacen la propuesta de valor y la imagen para el estado.
+
+Este proyecto parte de esa evidencia; **no hemos validado todavía su vigencia ni su frecuencia actual** con artesanas, y no afirmamos precios de mercado ni remuneraciones legales.
+
+Para una bordadora que trabaja desde la casa y recibe pedidos por WhatsApp, saber si un trabajo «le dio» implica sumar gastos, convertir días en horas y comparar con lo que quería ganar. Sin esa cuenta es difícil defender un precio cuando el cliente pide rebaja.
 
 **Doña Ligia** (persona **ficticia**, 58 años) borda desde su casa, recibe los encargos por WhatsApp y prefiere mandar audios. Puntada Justa está pensada para ella: **sin app nueva, sin formularios, sin cuenta**.
 
@@ -224,4 +232,4 @@ PLAN.md                            plan de implementación del día
 
 [MIT](LICENSE).
 
-[^1]: Artesanías de Colombia, documento de investigación sobre los bordados de Cartago (2016), PDF: https://artesaniasdecolombia.com.co/Documentos/Contenido/29765_inv-bordados_de_cartago-2016.pdf
+[^1]: Pérez-Bustos, T. (investigadora principal). *Bordando el conocimiento propio: sistematización de experiencias y diseño participativo del tejido como práctica de cuidado en Cartago, Valle*. Informe técnico del proyecto Colciencias 1203-609-37859. Pontificia Universidad Javeriana y Politécnico Grancolombiano, 18 de enero de 2016. Publicado en el sitio de Artesanías de Colombia: https://artesaniasdecolombia.com.co/Documentos/Contenido/29765_inv-bordados_de_cartago-2016.pdf

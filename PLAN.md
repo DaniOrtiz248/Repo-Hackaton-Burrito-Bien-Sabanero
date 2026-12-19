@@ -401,7 +401,7 @@ Proyectar **WhatsApp Desktop/Web** vinculado al celular de demo (número verific
 
 | Tiempo | Qué pasa |
 |---|---|
-| 0–30 | Problema: pago por pieza en Cartago sin reconocer complejidad (estudio Artesanías de Colombia 2016; caso de Doña Ligia **ficticio**, rotulado). |
+| 0–30 | Problema: pago por pieza en Cartago sin reconocer complejidad (informe Javeriana/Colciencias 2016, publicado por Artesanías de Colombia: 5–16 USD por pieza de 2 días a 1 semana; caso de Doña Ligia **ficticio**, rotulado). |
 | 30–75 | En vivo: nota de voz con el caso A al bot. Resumen → [✅ Está bien]. |
 | 75–105 | Resultado: $4.583/h vs meta $10.000; por qué debió cobrar $165.000. |
 | 105–140 | Nuevo encargo con historial **ilustrativo** (10, 12 y 11 h, rotulado): rango piso / recomendado / abrir y mensaje para reenviar al cliente. |
