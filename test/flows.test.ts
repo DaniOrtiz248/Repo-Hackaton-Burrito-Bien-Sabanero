@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import type { Redactor } from '../src/ai/redactor.js';
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,13 +62,14 @@ function iaFalsa(...respuestas: (Extraction | Error)[]): Extractor & { llamadas:
 /** Foto ficticia (un cuadro de color) para probar la tarjeta. */
 const FOTO_FALSA = sharp({ create: { width: 600, height: 800, channels: 3, background: '#d9c3a5' } }).jpeg().toBuffer();
 
-function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
+function conversacion(opts: { extractor?: Extractor | null; db?: DB; redactor?: Redactor | null } = {}) {
   const db = opts.db ?? openDb(':memory:');
   const repo = createRepo(db);
   const avisos: BotReply[] = [];
   const bot = createBot({
     repo,
     extractor: opts.extractor ?? null,
+    redactor: opts.redactor ?? null,
     descargarMedia: async (id: string) =>
       id.startsWith('FOTO')
         ? { data: await FOTO_FALSA, mimeType: 'image/jpeg' }
@@ -646,49 +648,106 @@ describe('Cambiar la tarifa en una frase', () => {
 });
 
 describe('Imagen para el estado (render en el servidor)', () => {
-  async function cotizada() {
-    const { c } = await cotizarCasoB();
+  async function cotizada(redactor?: Redactor) {
+    const ia = iaFalsa(CASO_B);
+    const c = conversacion({ extractor: ia, redactor });
+    await c.registrarse(true);
+    await c.toca('menu.cotizar');
+    await c.di('Me encargaron una blusa, la tela la pone la clienta, hilos 20 mil, 11 horas');
     await c.toca('cot.ok');
     return c;
   }
+  async function esTarjeta(r: BotReply | undefined) {
+    expect(r?.type).toBe('image');
+    if (r?.type !== 'image') return;
+    const meta = await sharp(r.data).metadata();
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1080, 1920]);
+  }
 
-  it('«Imagen estado» pide la foto; al mandarla llega una tarjeta 1080×1920 + texto para copiar', async () => {
+  it('foto → ofrece notas recomendadas → «Usar estas» → tarjeta 1080×1920 + texto para copiar', async () => {
     const c = await cotizada();
     expect((await c.toca('cot.imagen')).todo).toContain('Mándame una *foto de la pieza*');
-    const r = await c.foto();
+    const eleccion = await c.foto();
+    expect(eleccion.todo).toContain('te recomiendo estas notas');
+    expect(eleccion.todo).toContain('Unas 11 h de trabajo, puntada por puntada');
+    expect(eleccion.todo).toContain('img.usar');
+    const r = await c.toca('img.usar');
     expect(c.avisos.map(cuerpo)).toContain('Armando tu imagen… 🎨');
-    const img = r.replies[0]!;
-    expect(img.type).toBe('image');
-    if (img.type !== 'image') return;
-    const meta = await sharp(img.data).metadata();
-    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1080, 1920]);
+    await esTarjeta(r.replies[0]);
     expect(r.todo).toContain('Blusa · bordado a mano por Ligia');
     expect(r.todo).toContain('$165.000');
     expect(r.todo).not.toContain('130.000');
-    expect(c.repo.getSession(NUM)?.state).toBe('cot.listo');
   });
 
-  it('mandar la foto directo después de cotizar (sin botón) también arma la imagen', async () => {
+  it('lo que ella cuenta se pule con IA y va primero; se completa con las recomendadas', async () => {
+    const llamadas: unknown[] = [];
+    const redactor: Redactor = {
+      async pulir(i) {
+        llamadas.push(i);
+        return ['Cuello calado a mano, hilo por hilo'];
+      },
+    };
+    const c = await cotizada(redactor);
+    await c.toca('cot.imagen');
+    await c.foto();
+    await c.toca('img.contar');
+    const r = await c.di('pues el cuello lo cale yo misma a mano hilo x hilo');
+    expect(llamadas[0]).toMatchObject({ producto: 'Blusa', texto: 'pues el cuello lo cale yo misma a mano hilo x hilo' });
+    await esTarjeta(r.replies[0]);
+    expect(r.todo).toContain('• Cuello calado a mano, hilo por hilo\n• Unas 11 h de trabajo');
+    expect(r.todo).not.toContain('hilo x hilo');
+  });
+
+  it('se puede escribir directo sin tocar «Contar algo»', async () => {
+    const c = await cotizada();
+    await c.toca('cot.imagen');
+    await c.foto();
+    const r = await c.di('pues tiene flores en punto de cruz');
+    await esTarjeta(r.replies[0]);
+    expect(r.todo).toContain('• Tiene flores en punto de cruz');
+  });
+
+  it('texto escrito en la misma foto se usa de una vez', async () => {
     const c = await cotizada();
     const r = await c.foto('el cuello lo calé a mano');
-    expect(r.replies[0]?.type).toBe('image');
+    await esTarjeta(r.replies[0]);
+    expect(r.todo).toContain('• El cuello lo calé a mano');
   });
 
-  it('si la foto vino en el relato, «Imagen estado» la usa sin pedirla otra vez', async () => {
+  it('«Otro diseño» rehace la tarjeta con las mismas notas', async () => {
+    const c = await cotizada();
+    await c.foto();
+    await c.toca('img.usar');
+    const r = await c.toca('img.estilo');
+    await esTarjeta(r.replies[0]);
+    expect(c.repo.getSession(NUM)?.data.estilo).toBe('noche');
+  });
+
+  it('si la foto vino en el relato, «Imagen estado» no la vuelve a pedir', async () => {
     const c = conversacion({ extractor: iaFalsa(CASO_B) });
     await c.registrarse(true);
     await c.toca('menu.cotizar');
     await c.foto('blusa calada, hilos 20 mil, 11 horas', 'FOTO_RELATO');
     await c.toca('cot.ok');
-    const r = await c.toca('cot.imagen');
-    expect(r.replies[0]?.type).toBe('image');
+    expect((await c.toca('cot.imagen')).todo).toContain('te recomiendo estas notas');
   });
 
   it('si la foto no se puede leer, la vuelve a pedir', async () => {
     const c = await cotizada();
-    await c.toca('cot.imagen');
-    const r = await c.foto(undefined, 'MALA');
+    await c.foto(undefined, 'MALA');
+    const r = await c.toca('img.usar');
     expect(r.todo).toContain('no pude armar la imagen');
     expect(c.repo.getSession(NUM)?.state).toBe('cot.foto');
+  });
+});
+
+describe('pulido local de notas (sin IA)', () => {
+  it('quita muletillas, pone mayúscula y no deja precios', async () => {
+    const { pulirLocal, limpiarNota } = await import('../src/ai/redactor.js');
+    expect(pulirLocal('pues tiene flores en punto de cruz. o sea lo hice en una semana')).toEqual([
+      'Tiene flores en punto de cruz',
+      'Lo hice en una semana',
+    ]);
+    expect(limpiarNota('vale 100 mil')).toBeNull();
   });
 });

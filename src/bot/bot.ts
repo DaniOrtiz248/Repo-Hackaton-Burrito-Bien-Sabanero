@@ -9,7 +9,8 @@ import { ExtractorError, type Extractor } from '../ai/extractor.js';
 import { calcularTrabajo, EntradaInvalida } from '../engine/calc.js';
 import { calcularRango, evaluarOferta, redondearPrecio } from '../engine/range.js';
 import { sugerirMinutos } from '../engine/similarity.js';
-import { renderTarjeta } from '../imagen/tarjeta.js';
+import { ESTILO_DEFECTO, renderTarjeta, type Estilo } from '../imagen/tarjeta.js';
+import { pulirLocal, type Redactor } from '../ai/redactor.js';
 import { detectarTecnicas, lineasValor, notasTarjeta, mensajeValorCliente, recordatorioValor, tipsValor, type DatosValor } from '../engine/valor.js';
 import { cop, duracion } from '../engine/format.js';
 import { esNada, esSi, normalizar, parseCOP } from './entender.js';
@@ -34,6 +35,8 @@ export type BotDeps = {
   repo: Repo;
   /** null = sin clave de Gemini: el bot funciona en modo guiado. */
   extractor: Extractor | null;
+  /** Pule lo que cuenta la artesana para la tarjeta. null = limpieza local. */
+  redactor?: Redactor | null;
   descargarMedia?: (mediaId: string) => Promise<{ data: Buffer; mimeType: string }>;
 };
 
@@ -104,12 +107,14 @@ export function createBot(deps: BotDeps) {
           return recibirPlazo(ctx, user);
         case 'foto':
         case 'listo':
+        case 'notas':
           // Una foto después de cotizar = imagen para el estado, sin tocar botones.
           if (msg.kind === 'image' && msg.media && ctx.data.qid) {
             repo.updateQuote(msg.from, ctx.data.qid as number, { fotoMediaId: msg.media.id });
-            return generarImagen(ctx, user, ctx.data.qid as number, msg.media.id, msg.text);
+            return prepararImagen(ctx, user, ctx.data.qid as number, msg.media.id, msg.text);
           }
           if (etapa === 'foto') return [texto(T.PEDIR_FOTO)];
+          if (etapa === 'notas') return notasPropias(ctx, user);
           return recibirOferta(ctx, user);
         case 'oferta':
           return recibirOferta(ctx, user);
@@ -239,9 +244,26 @@ export function createBot(deps: BotDeps) {
     }
     if (qid && id === 'cot.imagen') {
       const q = repo.getQuote(ctx.msg.from, qid);
-      if (q?.fotoMediaId) return generarImagen(ctx, user, qid, q.fotoMediaId);
+      if (q?.fotoMediaId) return prepararImagen(ctx, user, qid, q.fotoMediaId);
       repo.setSession(ctx.msg.from, 'cot.foto', { qid });
       return [texto(T.PEDIR_FOTO)];
+    }
+    if (qid && id.startsWith('img.')) {
+      const mediaId = (ctx.data.mediaId as string | undefined) ?? repo.getQuote(ctx.msg.from, qid)?.fotoMediaId ?? undefined;
+      if (!mediaId) {
+        repo.setSession(ctx.msg.from, 'cot.foto', { qid });
+        return [texto(T.PEDIR_FOTO)];
+      }
+      if (id === 'img.usar') return generarImagen(ctx, user, qid, mediaId, notasRecomendadas(ctx.msg.from, qid));
+      if (id === 'img.contar') {
+        repo.setSession(ctx.msg.from, 'cot.notas', { qid, mediaId });
+        return [texto(T.PEDIR_DETALLE)];
+      }
+      if (id === 'img.estilo') {
+        const actual = (ctx.data.estilo as Estilo | undefined) ?? ESTILO_DEFECTO;
+        const notas = (ctx.data.notas as string[] | undefined) ?? notasRecomendadas(ctx.msg.from, qid);
+        return generarImagen(ctx, user, qid, mediaId, notas, actual === 'galeria' ? 'noche' : 'galeria');
+      }
     }
     if (qid && id === 'cot.plazo') {
       repo.setSession(ctx.msg.from, 'cot.plazo', { qid });
@@ -621,26 +643,60 @@ export function createBot(deps: BotDeps) {
     return [texto(T.tipsTexto(tipsValor(d))), texto(mensajeValorCliente(d)), T.BOTONES_DESPUES_VALOR];
   }
 
-  /** Imagen para el estado: plantilla del servidor + foto real + valor + precio. Nada se guarda. */
-  async function generarImagen(ctx: Ctx, user: Usuario, qid: number, mediaId: string, notaPropia?: string): Promise<BotReply[]> {
+  // ───────────── Imagen para el estado ─────────────
+  function notasRecomendadas(phone: string, qid: number): string[] {
+    const q = repo.getQuote(phone, qid);
+    return q ? notasTarjeta(datosValor(q)) : [];
+  }
+
+  /** Con foto: si trae texto, se pule y se arma; si no, ofrece notas recomendadas o contar algo. */
+  async function prepararImagen(ctx: Ctx, user: Usuario, qid: number, mediaId: string, textoFoto?: string): Promise<BotReply[]> {
+    if (textoFoto?.trim()) return notasPropias({ ...ctx, data: { qid, mediaId } }, user, textoFoto);
+    repo.setSession(ctx.msg.from, 'cot.notas', { qid, mediaId });
+    return [T.elegirNotas(notasRecomendadas(ctx.msg.from, qid))];
+  }
+
+  /** Lo que la artesana cuenta (texto o audio) se pule y se suma a las recomendadas. */
+  async function notasPropias(ctx: Ctx, user: Usuario, textoDirecto?: string): Promise<BotReply[]> {
+    const qid = ctx.data.qid as number;
+    const mediaId = ctx.data.mediaId as string;
     const q = repo.getQuote(ctx.msg.from, qid);
     if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
-    repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+    const t = textoDirecto ?? (ctx.msg.kind === 'text' ? ctx.msg.text ?? '' : '');
+    const esAudio = !textoDirecto && ctx.msg.kind === 'audio';
+
+    let propias: string[] = [];
+    if (deps.redactor && usaIA(user) && (t.trim() || esAudio)) {
+      await ctx.avisar(texto(esAudio ? 'Escuchando… 🎧' : 'Dejándolo bonito… ✍️'));
+      try {
+        propias = await deps.redactor.pulir({ producto: q.producto, texto: t || undefined, media: esAudio ? await descargar(ctx.msg) : undefined });
+      } catch {
+        propias = [];
+      }
+    }
+    if (propias.length === 0 && t.trim()) propias = pulirLocal(t);
+    if (propias.length === 0) {
+      repo.setSession(ctx.msg.from, 'cot.notas', { qid, mediaId });
+      return [texto(esAudio ? 'No alcancé a entender el audio 🙏 ¿Me lo escribes?' : `${T.NO_ENTENDI}\n\n${T.PEDIR_DETALLE}`)];
+    }
+    const recomendadas = notasRecomendadas(ctx.msg.from, qid).filter((r) => !propias.some((p) => p.toLowerCase() === r.toLowerCase()));
+    return generarImagen(ctx, user, qid, mediaId, [...propias, ...recomendadas].slice(0, 3));
+  }
+
+  /** Renderiza la tarjeta: plantilla del servidor + foto real + notas + precio. Nada se guarda. */
+  async function generarImagen(ctx: Ctx, user: Usuario, qid: number, mediaId: string, notas: string[], estilo: Estilo = ESTILO_DEFECTO): Promise<BotReply[]> {
+    const q = repo.getQuote(ctx.msg.from, qid);
+    if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
+    repo.setSession(ctx.msg.from, 'cot.listo', { qid, mediaId, notas, estilo });
     await ctx.avisar(texto(T.ARMANDO_IMAGEN));
     const precioCOP = q.precioFinalCOP ?? q.abrirCOP;
     try {
       if (!deps.descargarMedia) throw new Error('Sin descarga de media');
       const { data } = await deps.descargarMedia(mediaId);
-      const imagen = await renderTarjeta({
-        foto: data,
-        titulo: q.producto,
-        notas: notasTarjeta(datosValor(q), notaPropia),
-        precioCOP,
-        artesana: user.nombre!,
-      });
+      const imagen = await renderTarjeta({ foto: data, titulo: q.producto, notas, precioCOP, artesana: user.nombre!, estilo });
       return [
         { type: 'image', data: imagen, mimeType: 'image/jpeg' },
-        T.DESPUES_IMAGEN,
+        T.despuesImagen(notas),
         texto(T.textoEstado({ producto: q.producto, artesana: user.nombre!, precioCOP })),
       ];
     } catch {

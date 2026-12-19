@@ -5,6 +5,7 @@ import { createBot } from './bot/bot.js';
 import { openDb } from './db/sqlite.js';
 import { createRepo } from './db/repo.js';
 import { createGeminiExtractor } from './ai/gemini.js';
+import { createGeminiRedactor } from './ai/redactor.js';
 
 const config = loadConfig();
 
@@ -21,6 +22,7 @@ const extractor = config.GEMINI_API_KEY
 const bot = createBot({
   repo: createRepo(openDb(config.DB_PATH)),
   extractor,
+  redactor: config.GEMINI_API_KEY ? createGeminiRedactor({ apiKey: config.GEMINI_API_KEY, model: config.GEMINI_MODEL }) : null,
   descargarMedia: whatsapp.downloadMedia,
 });
 

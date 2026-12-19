@@ -340,12 +340,28 @@ export function textoEstado(p: { producto: string; artesana: string; precioCOP: 
   return `🧵 ${p.producto} · bordado a mano por ${p.artesana}\n💵 ${cop(p.precioCOP)}\nEscríbeme para tu pedido 🌸`;
 }
 
-export const DESPUES_IMAGEN: BotReply = {
-  type: 'buttons',
-  body: '☝️ Guarda la imagen y súbela a tu *estado*, o reenvíala a un grupo o a una clienta. Abajo te dejo el texto para copiar. ¿Otra foto? Mándamela y la armo de nuevo.',
-  buttons: [
-    { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
-    { id: 'menu.cotizar', title: '🧾 Cotizar otro' },
-    { id: 'menu.inicio', title: '🏠 Menú' },
-  ],
-};
+export function elegirNotas(recomendadas: string[]): BotReply {
+  return {
+    type: 'buttons',
+    body: `📝 Para tu imagen te recomiendo estas notas:\n${recomendadas.map((n) => `• ${n}`).join('\n')}\n\n¿Las uso, o me cuentas algo de la pieza para agregarlo? Puedes escribirlo o mandarme un audio 🎤. Yo lo dejo bien escrito.`,
+    buttons: [
+      { id: 'img.usar', title: '✅ Usar estas' },
+      { id: 'img.contar', title: '✍️ Contar algo' },
+    ],
+  };
+}
+
+export const PEDIR_DETALLE =
+  'Cuéntame qué quieres que la gente sepa de esta pieza: la técnica, un detalle que te guste, cuánto te demoraste… Escríbelo como te salga o mándame un audio 🎤.';
+
+export function despuesImagen(notas: string[]): BotReply {
+  return {
+    type: 'buttons',
+    body: `☝️ Así quedó, con estas notas:\n${notas.map((n) => `• ${n}`).join('\n')}\n\nGuárdala y súbela a tu *estado*, o reenvíala. Abajo te dejo el texto para copiar. ¿Otra foto? Mándamela.`,
+    buttons: [
+      { id: 'img.estilo', title: '🎨 Otro diseño' },
+      { id: 'img.contar', title: '✍️ Cambiar notas' },
+      { id: 'menu.inicio', title: '🏠 Menú' },
+    ],
+  };
+}

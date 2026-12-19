@@ -23,7 +23,7 @@ Para una bordadora que trabaja desde la casa y recibe pedidos por WhatsApp, sabe
 | 💰 **¿Cuánto gané?** | Cuenta un trabajo terminado por audio o texto. El bot muestra lo que entendió (cada gasto por separado), pregunta **solo lo que falta**, ella confirma o corrige y recibe: remuneración por hora, % de su meta, cuánto debió cobrar y cuánto le faltó. |
 | 🧾 **Cotizar** | Describe un encargo nuevo y con **un solo toque** («Calcular rango») recibe: el **rango solo para ella** (*no bajes de*, *precio recomendado*, *precio para abrir*), **consejos para defender el precio** (sus horas, la técnica, qué ofrecer en vez de rebajar) y la **cotización lista para reenviar**. |
 | 📤 **Cotización para el cliente** | Producto, argumentos de valor (bordado a mano, horas de trabajo, técnica, materiales que pone ella), valor total y plazo. Nunca muestra costos internos, tarifa, piso ni margen. La fecha se agrega escribiéndola («en 8 días»), sin botones. |
-| 🖼️ **Imagen para el estado** | Después de cotizar, toca «Imagen estado» o simplemente manda la foto de la pieza. El servidor arma una tarjeta vertical (1080×1920) con **la foto real**, el nombre de la pieza, hasta 3 notas de valor (lo que ella escribió en la foto, la técnica, las horas), el precio de la cotización y «Hecho por …». **Sin IA generativa**: plantilla propia renderizada con `sharp`. Si la foto vino en el relato, no la vuelve a pedir. |
+| 🖼️ **Imagen para el estado** | Después de cotizar manda la foto de la pieza (o toca «Imagen estado»). El bot le **recomienda 3 notas** de valor; ella las usa con un toque o **cuenta algo por texto o audio** y Gemini lo **redacta mejor** sin inventar datos ni poner precios (sin IA, se limpia localmente). El servidor arma la tarjeta vertical 1080×1920 con **la foto real**, el nombre, las notas, el precio de la cotización y «Hecho por …», con dos diseños: *Galería* (foto a sangre, panel claro) y *Noche* (fondo oscuro, foto tipo polaroid). **Sin IA generativa de imágenes**: plantilla propia renderizada con `sharp`.
 | 🤝 **Me ofrecen menos** | Basta escribir la cifra («me ofrece 100 mil»). Dice si la oferta es buen trato, aceptable, no alcanza la meta o no cubre gastos; cuántas horas máximo puede trabajar por ese valor y una **contrapropuesta editable** que recuerda el trabajo a mano. |
 | 📒 **Mis trabajos** | Historial con fecha, producto y $/h. Sirve para **sugerir horas** al cotizar algo parecido, mostrando de dónde sale la cifra. |
 
@@ -146,7 +146,7 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 | `npm test` | Pruebas (Vitest) |
 | `npm run typecheck` | Revisión de tipos |
 | `npm run meta:check` | Verifica la configuración de Meta |
-| `npm run tarjeta:demo -- salida.jpg [foto.jpg]` | Genera una tarjeta de ejemplo para revisar el diseño |
+| `npm run tarjeta:demo -- salida.jpg [foto.jpg] [galeria\|noche]` | Genera una tarjeta de ejemplo para revisar el diseño |
 | `npm run reset -- <dígitos>` | Borra los datos de un número de prueba (`--todos` para todos) |
 
 ## Uso en WhatsApp
@@ -174,7 +174,7 @@ npm run meta:check             # verifica token, cuenta y Phone number ID sin im
 
 ### Ejecutadas
 
-- **126 pruebas automáticas** (`npm test`), todas en verde:
+- **130 pruebas automáticas** (`npm test`), todas en verde:
   - Motor: caso principal ($4.583/h, 45,8 %, base $165.000, faltan $65.000), caso de cotización (piso $130.000; recargos 10 % y 20 % → $143.000 y $156.000; abrir $165.000; oferta $100.000 → $7.273/h, faltan $30.000, caben 8 h), invariante piso ≤ recomendado ≤ abrir, límites de franjas, lote de 3 prendas en 12 h, pérdidas, horas en cero.
   - Lectura local de pesos y duraciones en español colombiano.
   - Webhook: verificación, firma válida e inválida, deduplicación, estados ignorados, límites de botones y listas.
