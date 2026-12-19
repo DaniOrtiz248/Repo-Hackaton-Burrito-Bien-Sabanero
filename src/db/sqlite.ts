@@ -84,5 +84,6 @@ export function openDb(path: string): DB {
   // Columnas agregadas después de la primera versión (bases ya creadas).
   const cols = db.prepare<[], { name: string }>('PRAGMA table_info(quotes)').all().map((c) => c.name);
   if (!cols.includes('detalles')) db.exec('ALTER TABLE quotes ADD COLUMN detalles TEXT');
+  if (!cols.includes('foto_media_id')) db.exec('ALTER TABLE quotes ADD COLUMN foto_media_id TEXT');
   return db;
 }

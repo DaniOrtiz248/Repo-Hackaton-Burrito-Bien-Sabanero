@@ -9,7 +9,8 @@ import { ExtractorError, type Extractor } from '../ai/extractor.js';
 import { calcularTrabajo, EntradaInvalida } from '../engine/calc.js';
 import { calcularRango, evaluarOferta, redondearPrecio } from '../engine/range.js';
 import { sugerirMinutos } from '../engine/similarity.js';
-import { detectarTecnicas, lineasValor, mensajeValorCliente, recordatorioValor, tipsValor, type DatosValor } from '../engine/valor.js';
+import { renderTarjeta } from '../imagen/tarjeta.js';
+import { detectarTecnicas, lineasValor, notasTarjeta, mensajeValorCliente, recordatorioValor, tipsValor, type DatosValor } from '../engine/valor.js';
 import { cop, duracion } from '../engine/format.js';
 import { esNada, esSi, normalizar, parseCOP } from './entender.js';
 import {
@@ -101,8 +102,16 @@ export function createBot(deps: BotDeps) {
           return corregir(ctx, user, m);
         case 'plazo':
           return recibirPlazo(ctx, user);
-        case 'oferta':
+        case 'foto':
         case 'listo':
+          // Una foto después de cotizar = imagen para el estado, sin tocar botones.
+          if (msg.kind === 'image' && msg.media && ctx.data.qid) {
+            repo.updateQuote(msg.from, ctx.data.qid as number, { fotoMediaId: msg.media.id });
+            return generarImagen(ctx, user, ctx.data.qid as number, msg.media.id, msg.text);
+          }
+          if (etapa === 'foto') return [texto(T.PEDIR_FOTO)];
+          return recibirOferta(ctx, user);
+        case 'oferta':
           return recibirOferta(ctx, user);
       }
     }
@@ -228,6 +237,12 @@ export function createBot(deps: BotDeps) {
       }
       return mensajeParaCliente(ctx, user, qid);
     }
+    if (qid && id === 'cot.imagen') {
+      const q = repo.getQuote(ctx.msg.from, qid);
+      if (q?.fotoMediaId) return generarImagen(ctx, user, qid, q.fotoMediaId);
+      repo.setSession(ctx.msg.from, 'cot.foto', { qid });
+      return [texto(T.PEDIR_FOTO)];
+    }
     if (qid && id === 'cot.plazo') {
       repo.setSession(ctx.msg.from, 'cot.plazo', { qid });
       return [texto(T.PEDIR_PLAZO)];
@@ -298,7 +313,8 @@ export function createBot(deps: BotDeps) {
     try {
       const media = conMedia ? await descargar(msg) : undefined;
       const e = await deps.extractor!.extract({ modo: modoIA(m), etapa: 'captura', texto: t || undefined, media });
-      return avanzar(ctx, desdeExtraccion(e, t || undefined), m);
+      const fotoId = msg.kind === 'image' ? msg.media?.id : undefined;
+      return avanzar(ctx, { ...desdeExtraccion(e, t || undefined), fotoId }, m);
     } catch (e) {
       const motivo = e instanceof ExtractorError ? MOTIVO[e.motivo] : 'algo falló';
       if (conMedia) {
@@ -452,6 +468,7 @@ export function createBot(deps: BotDeps) {
         recomendadoCOP: rango.mostrar.recomendadoCOP,
         abrirCOP: rango.mostrar.abrirCOP,
         tecnicas: detectarTecnicas(b.producto, b.relato, b.visual?.tecnica),
+        fotoMediaId: b.fotoId ?? null,
         gastos: b.gastos
           .filter((g) => !g.aportadoPorCliente)
           .map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importeCOP ?? 0 })),
@@ -515,7 +532,7 @@ export function createBot(deps: BotDeps) {
         body: T.INSTRUCCION_REENVIO,
         buttons: [
           { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
-          { id: 'cot.plazo', title: '📅 Poner fecha' },
+          { id: 'cot.imagen', title: '🖼️ Imagen estado' },
           { id: 'menu.inicio', title: '🏠 Menú' },
         ],
       },
@@ -602,6 +619,34 @@ export function createBot(deps: BotDeps) {
     const d = datosValor(q);
     repo.setSession(ctx.msg.from, 'cot.listo', { qid: q.id });
     return [texto(T.tipsTexto(tipsValor(d))), texto(mensajeValorCliente(d)), T.BOTONES_DESPUES_VALOR];
+  }
+
+  /** Imagen para el estado: plantilla del servidor + foto real + valor + precio. Nada se guarda. */
+  async function generarImagen(ctx: Ctx, user: Usuario, qid: number, mediaId: string, notaPropia?: string): Promise<BotReply[]> {
+    const q = repo.getQuote(ctx.msg.from, qid);
+    if (!q) return irAlMenu(ctx, 'No encontré esa cotización.');
+    repo.setSession(ctx.msg.from, 'cot.listo', { qid });
+    await ctx.avisar(texto(T.ARMANDO_IMAGEN));
+    const precioCOP = q.precioFinalCOP ?? q.abrirCOP;
+    try {
+      if (!deps.descargarMedia) throw new Error('Sin descarga de media');
+      const { data } = await deps.descargarMedia(mediaId);
+      const imagen = await renderTarjeta({
+        foto: data,
+        titulo: q.producto,
+        notas: notasTarjeta(datosValor(q), notaPropia),
+        precioCOP,
+        artesana: user.nombre!,
+      });
+      return [
+        { type: 'image', data: imagen, mimeType: 'image/jpeg' },
+        T.DESPUES_IMAGEN,
+        texto(T.textoEstado({ producto: q.producto, artesana: user.nombre!, precioCOP })),
+      ];
+    } catch {
+      repo.setSession(ctx.msg.from, 'cot.foto', { qid });
+      return [texto('Uy, no pude armar la imagen con esa foto 🙏 ¿Me la mandas otra vez?')];
+    }
   }
 
   /** Datos de la propuesta de valor. En negociación se defiende el recomendado; antes, el precio para abrir. */

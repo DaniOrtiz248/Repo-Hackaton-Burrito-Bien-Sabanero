@@ -18,11 +18,16 @@ function cortar(s: string, max: number): string {
   return chars.length <= max ? s : chars.slice(0, max - 1).join('') + '…';
 }
 
-/** Traduce una respuesta abstracta del bot al JSON que espera POST /{phone-number-id}/messages. */
-export function toGraphPayload(to: string, reply: BotReply): Record<string, unknown> {
+/** Traduce una respuesta abstracta del bot al JSON que espera POST /{phone-number-id}/messages.
+ *  Para imágenes, `mediaId` es el id que devolvió la subida a /{phone-number-id}/media. */
+export function toGraphPayload(to: string, reply: BotReply, mediaId?: string): Record<string, unknown> {
   const base = { messaging_product: 'whatsapp', recipient_type: 'individual', to };
 
   switch (reply.type) {
+    case 'image':
+      if (!mediaId) throw new Error('Falta el id de la imagen subida');
+      return { ...base, type: 'image', image: { id: mediaId, ...(reply.caption ? { caption: cortar(reply.caption, 1024) } : {}) } };
+
     case 'text':
       return { ...base, type: 'text', text: { body: cortar(reply.body, LIMITES.texto), preview_url: false } };
 

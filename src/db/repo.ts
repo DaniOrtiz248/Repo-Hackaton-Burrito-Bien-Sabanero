@@ -48,6 +48,8 @@ export type CotizacionNueva = {
   gastos: GastoGuardado[];
   /** Técnicas o detalles reconocidos (para la propuesta de valor). */
   tecnicas?: string[];
+  /** id de WhatsApp de la foto de la pieza (no guardamos la foto, solo su id). */
+  fotoMediaId?: string | null;
 };
 
 export type Cotizacion = CotizacionNueva & {
@@ -75,6 +77,7 @@ type FilaCotizacion = {
   plazo: string | null;
   estado: string;
   detalles: string | null;
+  foto_media_id: string | null;
 };
 
 type FilaUsuario = {
@@ -125,9 +128,9 @@ export function createRepo(db: DB) {
     getJob: db.prepare<[string, number], FilaTrabajo>('SELECT * FROM jobs WHERE phone = ? AND id = ?'),
     insertQuote: db.prepare(
       `INSERT INTO quotes (phone, producto, cantidad, minutos_estimados, gastos_cop, tarifa_hora_cop, recargo_pct,
-         margen_regateo_pct, piso_cop, recomendado_cop, abrir_cop, detalles)
+         margen_regateo_pct, piso_cop, recomendado_cop, abrir_cop, detalles, foto_media_id)
        VALUES (@phone, @producto, @cantidad, @minutosEstimados, @gastosCOP, @tarifaHoraCOP, @recargoPct,
-         @margenRegateoPct, @pisoCOP, @recomendadoCOP, @abrirCOP, @detalles)`,
+         @margenRegateoPct, @pisoCOP, @recomendadoCOP, @abrirCOP, @detalles, @fotoMediaId)`,
     ),
     insertQuoteExpense: db.prepare('INSERT INTO expenses (quote_id, nombre, categoria, importe_cop) VALUES (?, ?, ?, ?)'),
     getQuote: db.prepare<[string, number], FilaCotizacion>('SELECT * FROM quotes WHERE phone = ? AND id = ?'),
@@ -229,7 +232,12 @@ export function createRepo(db: DB) {
     saveQuote(phone: string, c: CotizacionNueva): number {
       return db.transaction(() => {
         const { gastos: _g, tecnicas, ...fila } = c;
-        const { lastInsertRowid } = q.insertQuote.run({ phone, ...fila, detalles: JSON.stringify(tecnicas ?? []) });
+        const { lastInsertRowid } = q.insertQuote.run({
+          phone,
+          ...fila,
+          fotoMediaId: fila.fotoMediaId ?? null,
+          detalles: JSON.stringify(tecnicas ?? []),
+        });
         const id = Number(lastInsertRowid);
         for (const g of c.gastos) q.insertQuoteExpense.run(id, g.nombre, g.categoria, g.importeCOP);
         return id;
@@ -256,11 +264,14 @@ export function createRepo(db: DB) {
         plazo: f.plazo,
         estado: f.estado,
         tecnicas: f.detalles ? (JSON.parse(f.detalles) as string[]) : [],
+        fotoMediaId: f.foto_media_id,
         gastos: q.quoteExpenses.all(f.id).map((g) => ({ nombre: g.nombre, categoria: g.categoria, importeCOP: g.importe_cop })),
       };
     },
 
-    updateQuote(phone: string, id: number, patch: { plazo?: string; estado?: string; precioFinalCOP?: number }): void {
+    updateQuote(phone: string, id: number, patch: { plazo?: string; estado?: string; precioFinalCOP?: number; fotoMediaId?: string }): void {
+      if (patch.fotoMediaId !== undefined)
+        db.prepare('UPDATE quotes SET foto_media_id = ? WHERE phone = ? AND id = ?').run(patch.fotoMediaId, phone, id);
       if (patch.plazo !== undefined) db.prepare('UPDATE quotes SET plazo = ? WHERE phone = ? AND id = ?').run(patch.plazo, phone, id);
       if (patch.estado !== undefined) db.prepare('UPDATE quotes SET estado = ? WHERE phone = ? AND id = ?').run(patch.estado, phone, id);
       if (patch.precioFinalCOP !== undefined)

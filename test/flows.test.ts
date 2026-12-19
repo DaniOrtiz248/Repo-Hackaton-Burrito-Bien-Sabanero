@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,6 +58,9 @@ function iaFalsa(...respuestas: (Extraction | Error)[]): Extractor & { llamadas:
   };
 }
 
+/** Foto ficticia (un cuadro de color) para probar la tarjeta. */
+const FOTO_FALSA = sharp({ create: { width: 600, height: 800, channels: 3, background: '#d9c3a5' } }).jpeg().toBuffer();
+
 function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
   const db = opts.db ?? openDb(':memory:');
   const repo = createRepo(db);
@@ -64,7 +68,10 @@ function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
   const bot = createBot({
     repo,
     extractor: opts.extractor ?? null,
-    descargarMedia: async () => ({ data: Buffer.from('audio-falso'), mimeType: 'audio/ogg; codecs=opus' }),
+    descargarMedia: async (id: string) =>
+      id.startsWith('FOTO')
+        ? { data: await FOTO_FALSA, mimeType: 'image/jpeg' }
+        : { data: Buffer.from('audio-falso'), mimeType: 'audio/ogg; codecs=opus' },
   });
   let n = 0;
   const enviar = async (m: Omit<InboundMessage, 'id' | 'from'>) => {
@@ -78,6 +85,7 @@ function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
     di: (text: string) => enviar({ kind: 'text', text }),
     toca: (replyId: string) => enviar({ kind: 'button', replyId }),
     audio: () => enviar({ kind: 'audio', media: { id: 'MEDIA', mimeType: 'audio/ogg; codecs=opus' } }),
+    foto: (caption?: string, id = 'FOTO1') => enviar({ kind: 'image', text: caption, media: { id, mimeType: 'image/jpeg' } }),
     /** Onboarding completo con tarifa $10.000/h y recargo 10 %. */
     async registrarse(ia: boolean) {
       await this.di('hola');
@@ -92,6 +100,7 @@ function conversacion(opts: { extractor?: Extractor | null; db?: DB } = {}) {
 
 function cuerpo(r: BotReply): string {
   if (r.type === 'text') return r.body;
+  if (r.type === 'image') return `[imagen ${r.mimeType}] ${r.caption ?? ''}`;
   if (r.type === 'buttons') return `${r.body} [${r.buttons.map((b) => b.id).join(' | ')}]`;
   return `${r.body} {${r.rows.map((x) => `${x.id}:${x.title}:${x.description}`).join(' | ')}}`;
 }
@@ -633,5 +642,53 @@ describe('Cambiar la tarifa en una frase', () => {
     const c = conversacion();
     await c.registrarse(false);
     expect((await c.di('mi tarifa')).todo).toContain('Tu meta actual es $10.000');
+  });
+});
+
+describe('Imagen para el estado (render en el servidor)', () => {
+  async function cotizada() {
+    const { c } = await cotizarCasoB();
+    await c.toca('cot.ok');
+    return c;
+  }
+
+  it('«Imagen estado» pide la foto; al mandarla llega una tarjeta 1080×1920 + texto para copiar', async () => {
+    const c = await cotizada();
+    expect((await c.toca('cot.imagen')).todo).toContain('Mándame una *foto de la pieza*');
+    const r = await c.foto();
+    expect(c.avisos.map(cuerpo)).toContain('Armando tu imagen… 🎨');
+    const img = r.replies[0]!;
+    expect(img.type).toBe('image');
+    if (img.type !== 'image') return;
+    const meta = await sharp(img.data).metadata();
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1080, 1920]);
+    expect(r.todo).toContain('Blusa · bordado a mano por Ligia');
+    expect(r.todo).toContain('$165.000');
+    expect(r.todo).not.toContain('130.000');
+    expect(c.repo.getSession(NUM)?.state).toBe('cot.listo');
+  });
+
+  it('mandar la foto directo después de cotizar (sin botón) también arma la imagen', async () => {
+    const c = await cotizada();
+    const r = await c.foto('el cuello lo calé a mano');
+    expect(r.replies[0]?.type).toBe('image');
+  });
+
+  it('si la foto vino en el relato, «Imagen estado» la usa sin pedirla otra vez', async () => {
+    const c = conversacion({ extractor: iaFalsa(CASO_B) });
+    await c.registrarse(true);
+    await c.toca('menu.cotizar');
+    await c.foto('blusa calada, hilos 20 mil, 11 horas', 'FOTO_RELATO');
+    await c.toca('cot.ok');
+    const r = await c.toca('cot.imagen');
+    expect(r.replies[0]?.type).toBe('image');
+  });
+
+  it('si la foto no se puede leer, la vuelve a pedir', async () => {
+    const c = await cotizada();
+    await c.toca('cot.imagen');
+    const r = await c.foto(undefined, 'MALA');
+    expect(r.todo).toContain('no pude armar la imagen');
+    expect(c.repo.getSession(NUM)?.state).toBe('cot.foto');
   });
 });

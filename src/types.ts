@@ -29,7 +29,9 @@ export type BotReply =
       body: string;
       button: string;
       rows: { id: string; title: string; description?: string }[];
-    };
+    }
+  /** Imagen generada en el servidor (se sube a WhatsApp y se envía por id). */
+  | { type: 'image'; data: Buffer; mimeType: string; caption?: string };
 
 /** Resultado de la extracción con IA. Todo dato ausente es null: ausente no es cero. */
 export type Extraction = {

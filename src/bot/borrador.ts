@@ -36,6 +36,8 @@ export type Borrador = {
   visual?: Extraction['sugerenciasVisuales'];
   /** Relato original, para completar respuestas como «4 horas cada tarde». */
   relato?: string;
+  /** id de WhatsApp de una foto de la pieza que mandó (para la imagen del estado). */
+  fotoId?: string;
 };
 
 export type Campo = 'producto' | 'cantidad' | 'minutos' | 'gastos' | 'pago' | `gasto:${number}`;
@@ -116,6 +118,7 @@ export function unir(viejo: Borrador, nuevo: Borrador): Borrador {
     porConfirmar: nuevo.porConfirmar,
     visual: nuevo.visual ?? viejo.visual,
     relato: viejo.relato,
+    fotoId: nuevo.fotoId ?? viejo.fotoId,
   };
 }
 

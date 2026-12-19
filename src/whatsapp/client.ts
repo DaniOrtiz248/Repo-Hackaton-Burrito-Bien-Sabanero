@@ -33,9 +33,28 @@ export function createWhatsAppClient(cfg: WhatsAppConfig, fetchImpl: typeof fetc
     return res.json() as Promise<unknown>;
   }
 
+  /** Sube un archivo a WhatsApp y devuelve su id (Meta lo guarda 30 días). */
+  async function uploadMedia(data: Buffer, mimeType: string): Promise<string> {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', mimeType);
+    form.append('file', new Blob([new Uint8Array(data)], { type: mimeType }), mimeType === 'image/png' ? 'tarjeta.png' : 'tarjeta.jpg');
+    const res = await fetchImpl(`${graph}/${cfg.phoneNumberId}/media`, {
+      method: 'POST',
+      headers: auth,
+      body: form,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) throw new GraphError(res.status, await resumenError(res));
+    const { id } = (await res.json()) as { id?: string };
+    if (!id) throw new GraphError(502, 'La subida de media no devolvió id');
+    return id;
+  }
+
   return {
-    /** Envía una respuesta del bot a un número. */
-    send(to: string, reply: BotReply) {
+    /** Envía una respuesta del bot a un número. Las imágenes se suben primero y se envían por id. */
+    async send(to: string, reply: BotReply) {
+      if (reply.type === 'image') return post(toGraphPayload(to, reply, await uploadMedia(reply.data, reply.mimeType)));
       return post(toGraphPayload(to, reply));
     },
 

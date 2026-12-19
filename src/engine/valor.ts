@@ -80,3 +80,15 @@ export function mensajeValorCliente(d: DatosValor): string {
 export function recordatorioValor(d: Pick<DatosValor, 'minutos' | 'tecnicas'>): string {
   return `Es bordado a mano${d.tecnicas[0] ? ` con ${d.tecnicas[0]}` : ''} y lleva unas ${duracion(d.minutos)} de trabajo.`;
 }
+
+/** Notas cortas para la tarjeta del estado (máx. 3). La nota de la artesana, si la hay, va primero. */
+export function notasTarjeta(d: Omit<DatosValor, 'precioCOP'>, notaPropia?: string): string[] {
+  const notas: string[] = [];
+  const propia = notaPropia?.trim().replace(/\s+/g, ' ');
+  if (propia) notas.push(propia.charAt(0).toUpperCase() + propia.slice(1));
+  const tecnica = TECNICAS.find((t) => d.tecnicas.includes(t.nombre));
+  if (tecnica) notas.push(tecnica.frase.charAt(0).toUpperCase() + tecnica.frase.slice(1));
+  notas.push(`Unas ${duracion(d.minutos)} de trabajo, puntada por puntada`);
+  notas.push('Diseño y colores a tu gusto');
+  return notas.slice(0, 3);
+}

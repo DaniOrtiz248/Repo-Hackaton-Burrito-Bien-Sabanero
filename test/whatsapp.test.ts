@@ -152,3 +152,23 @@ describe('servidor del webhook', () => {
     expect(enviados.length).toBe(antes);
   });
 });
+
+describe('envío de imágenes', () => {
+  it('sube la imagen a /media y luego la envía por id', async () => {
+    const { createWhatsAppClient } = await import('../src/whatsapp/client.js');
+    const llamadas: { url: string; body: unknown }[] = [];
+    const fetchFalso = (async (url: string, init?: RequestInit) => {
+      llamadas.push({ url, body: init?.body });
+      const json = url.endsWith('/media') ? { id: 'MEDIA123' } : { messages: [{ id: 'wamid.x' }] };
+      return new Response(JSON.stringify(json), { status: 200 });
+    }) as unknown as typeof fetch;
+    const wa = createWhatsAppClient({ token: 't', phoneNumberId: 'PNID', apiVersion: 'v23.0' }, fetchFalso);
+    await wa.send('570000000001', { type: 'image', data: Buffer.from([0xff, 0xd8]), mimeType: 'image/jpeg' });
+    expect(llamadas.map((l) => l.url)).toEqual([
+      'https://graph.facebook.com/v23.0/PNID/media',
+      'https://graph.facebook.com/v23.0/PNID/messages',
+    ]);
+    expect(llamadas[0]!.body).toBeInstanceOf(FormData);
+    expect(JSON.parse(String(llamadas[1]!.body))).toMatchObject({ type: 'image', image: { id: 'MEDIA123' } });
+  });
+});

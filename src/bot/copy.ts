@@ -243,7 +243,7 @@ export function mensajeCliente(p: {
 }
 
 export const INSTRUCCION_REENVIO =
-  '☝️ Ese mensaje es para tu cliente: mantenlo presionado y toca *Reenviar*. Si quieres cambiar algo, cópialo y edítalo. Yo no le escribo a nadie por ti.\n\n• ¿Te ofrece menos? Escríbeme cuánto, por ejemplo «100 mil».\n• ¿Ya sabes la fecha de entrega? Escríbela, por ejemplo «en 8 días».';
+  '☝️ Ese mensaje es para tu cliente: mantenlo presionado y toca *Reenviar*. Si quieres cambiar algo, cópialo y edítalo. Yo no le escribo a nadie por ti.\n\n• ¿Te ofrece menos? Escríbeme cuánto, por ejemplo «100 mil».\n• ¿Ya sabes la fecha de entrega? Escríbela, por ejemplo «en 8 días».\n• ¿Imagen para tu estado? Toca 🖼️ o mándame la foto de la pieza.';
 
 export const PEDIR_OFERTA = '¿Cuánto te ofrece el cliente por todo el encargo? Escríbelo o dímelo en audio.';
 
@@ -325,6 +325,27 @@ export const BOTONES_DESPUES_VALOR: BotReply = {
   buttons: [
     { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
     { id: 'cot.cliente', title: '📤 Cotización' },
+    { id: 'menu.inicio', title: '🏠 Menú' },
+  ],
+};
+
+// ───────────── Imagen para el estado ─────────────
+
+export const PEDIR_FOTO =
+  '📷 Mándame una *foto de la pieza* (o del bordado). Si quieres, escribe en la misma foto lo que la gente debe saber, por ejemplo: «el cuello lo calé a mano».';
+
+export const ARMANDO_IMAGEN = 'Armando tu imagen… 🎨';
+
+export function textoEstado(p: { producto: string; artesana: string; precioCOP: number }): string {
+  return `🧵 ${p.producto} · bordado a mano por ${p.artesana}\n💵 ${cop(p.precioCOP)}\nEscríbeme para tu pedido 🌸`;
+}
+
+export const DESPUES_IMAGEN: BotReply = {
+  type: 'buttons',
+  body: '☝️ Guarda la imagen y súbela a tu *estado*, o reenvíala a un grupo o a una clienta. Abajo te dejo el texto para copiar. ¿Otra foto? Mándamela y la armo de nuevo.',
+  buttons: [
+    { id: 'cot.oferta', title: '🤝 Me ofrecen menos' },
+    { id: 'menu.cotizar', title: '🧾 Cotizar otro' },
     { id: 'menu.inicio', title: '🏠 Menú' },
   ],
 };
